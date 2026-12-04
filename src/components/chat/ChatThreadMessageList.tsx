@@ -122,7 +122,7 @@ export function ChatThreadMessageList(props: ChatThreadMessageListProps) {
       setRetryAt(at)
       setRetryNow(Date.now())
       if (at == null) return
-      const id = setInterval(() => setRetryNow(Date.now()), 250)
+      const id = setInterval(() => setRetryNow(Date.now()), 1000)
       return () => clearInterval(id)
     },
   )
@@ -565,7 +565,7 @@ function MessageActions(props: {
 
   return (
     <Show when={props.message.role !== 'system'}>
-      <div class="flex items-center gap-1">
+      <div class="flex max-w-full flex-wrap items-center gap-1">
         <Show when={text()}>
           <button
             type="button"
@@ -779,6 +779,13 @@ function EditMessageForm(props: {
         aria-label="Edit message"
         value={value()}
         onInput={(e) => setValue(e.currentTarget.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            e.preventDefault()
+            e.stopPropagation()
+            props.onCancel()
+          }
+        }}
         ref={(el) => queueMicrotask(() => el.focus())}
       />
       <div class="flex justify-end gap-2">

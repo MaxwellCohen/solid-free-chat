@@ -186,14 +186,16 @@ function QueuedMessage(props: { props: ChatThreadComposerProps }) {
     <Show when={props.props.queuedPreview?.()}>
       {(preview) => (
         <div
-          class="border-border bg-muted/60 flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs"
+          class="border-border bg-muted/60 flex flex-wrap items-center gap-2 rounded-xl border px-3 py-1.5 text-xs"
           role="status"
+          aria-live="polite"
         >
           <span class="min-w-0 flex-1 truncate">Next: {preview()}</span>
           <Show when={props.props.queuedCanSendNow?.()}>
             <button
               type="button"
               class="font-medium underline"
+              aria-label="Send queued message now"
               onClick={() => props.props.onSendQueued?.()}
             >
               Send now
@@ -202,6 +204,7 @@ function QueuedMessage(props: { props: ChatThreadComposerProps }) {
           <button
             type="button"
             class="text-muted-foreground hover:text-foreground font-medium"
+            aria-label="Cancel queued message"
             onClick={() => props.props.onCancelQueued?.()}
           >
             Cancel
@@ -438,6 +441,11 @@ function ComposerInputRow(props: { props: ChatThreadComposerProps }) {
           type="submit"
           class="bg-primary text-primary-foreground hover:bg-primary/90 rounded-xl px-4 py-2 text-sm font-medium disabled:opacity-50"
           disabled={!props.props.canSend()}
+          aria-label={
+            props.props.isLoading()
+              ? 'Queue message to send when the reply finishes'
+              : 'Send message'
+          }
           title={
             props.props.isLoading()
               ? 'Sends when the current reply finishes'

@@ -57,14 +57,14 @@ export function FilterableModelSelect(props: {
           aria-label={`Filter ${props.label}`}
           placeholder="Filter"
           autocomplete="off"
-          class="border-input bg-background w-24 shrink-0 rounded-lg border px-2 py-1.5 text-sm"
+          class="border-input bg-background w-24 shrink-0 rounded-lg border px-2 py-1.5 text-sm max-sm:w-20"
           value={query()}
           disabled={props.disabled?.()}
           onInput={(e) => setQuery(e.currentTarget.value)}
         />
       </Show>
       <select
-        aria-label={props.label}
+        aria-label={props.caption ? undefined : props.label}
         aria-labelledby={props.caption ? captionId : undefined}
         class={
           props.class ??

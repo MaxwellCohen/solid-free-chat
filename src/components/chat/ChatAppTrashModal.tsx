@@ -96,7 +96,10 @@ function TrashDialog(props: {
                       {entry.conversation.title || NEW_CHAT_TITLE}
                     </p>
                     <p class="text-muted-foreground text-xs tabular-nums">
-                      Deleted {formatRelativeTime(entry.deletedAt)}
+                      Deleted{' '}
+                      <time datetime={new Date(entry.deletedAt).toISOString()}>
+                        {formatRelativeTime(entry.deletedAt)}
+                      </time>
                       {entry.messages.length > 0
                         ? ` · ${entry.messages.length} messages`
                         : ''}

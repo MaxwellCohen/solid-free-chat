@@ -1633,7 +1633,7 @@ export default function ChatApp() {
           </Loading>
         </Show>
 
-        <Show when={importToast()}>
+        <Show when={importToast() && !deleteToast()}>
           <div
             role="status"
             class="bg-card text-card-foreground border-border fixed right-4 bottom-4 z-50 rounded-lg border px-3 py-2 text-sm shadow-lg"
@@ -1647,7 +1647,7 @@ export default function ChatApp() {
             <div
               role="status"
               aria-live="polite"
-              class="bg-card text-card-foreground border-border fixed right-4 bottom-4 z-50 flex max-w-sm items-center gap-3 rounded-lg border px-3 py-2 text-sm shadow-lg"
+              class="bg-card text-card-foreground border-border fixed right-4 bottom-4 z-50 flex max-w-[calc(100vw-2rem)] items-center gap-3 rounded-lg border px-3 py-2 text-sm shadow-lg sm:max-w-sm"
             >
               <span class="min-w-0 flex-1 truncate">
                 Deleted “{toast().title}”
