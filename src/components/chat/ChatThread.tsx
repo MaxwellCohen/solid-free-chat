@@ -97,6 +97,7 @@ import {
   FINAL_ANSWER_NUDGE,
   MAX_IMAGE_BYTES,
   MAX_PDF_BYTES,
+  deleteMessageTurn,
   isLengthFinishReason,
   needsFinalAnswerNudge,
   wasNudged,
@@ -836,6 +837,26 @@ function ChatThreadSession(props: {
     await sendPromise
   }
 
+  function deleteMessage(message: UIMessage) {
+    if (chat.isLoading()) return
+    const msgs = chat.messages() as ChatUIMessage[]
+    const next = deleteMessageTurn(msgs, message.id)
+    if (!next) return
+    const removed = msgs.length - next.length
+    if (
+      !window.confirm(
+        removed > 1
+          ? 'Delete this message and its reply from the chat?'
+          : 'Delete this message from the chat?',
+      )
+    ) {
+      return
+    }
+    chat.setMessages(next as UIMessage[])
+    commitConversationMessages(next)
+    if (focusedMessageId() === message.id) setFocusedMessageId(null)
+  }
+
   function branchFromMessage(message: UIMessage) {
     const upTo = messagesBefore(
       chat.messages() as ChatUIMessage[],
@@ -1253,6 +1274,7 @@ function ChatThreadSession(props: {
         onResendUserMessage={resendUserMessage}
         onRegenerateMessage={regenerateAssistantMessage}
         onContinueMessage={continueTruncatedMessage}
+        onDeleteMessage={deleteMessage}
         onBranchMessage={branchFromMessage}
         onToggleBookmark={toggleBookmark}
         onSwitchVariant={switchVariant}

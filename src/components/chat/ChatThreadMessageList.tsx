@@ -19,6 +19,7 @@ import {
   RotateCw,
   Square,
   Star,
+  Trash,
   Volume2,
 } from '../icons'
 import {
@@ -57,6 +58,7 @@ type ChatThreadMessageListProps = {
   onResendUserMessage: (message: UIMessage, editedParts?: ContentPart[]) => void
   onRegenerateMessage: (message: UIMessage) => void
   onContinueMessage: (message: UIMessage) => void
+  onDeleteMessage: (message: UIMessage) => void
   onBranchMessage: (message: UIMessage) => void
   onToggleBookmark: (message: UIMessage) => void
   onSwitchVariant: (message: UIMessage, index: number) => void
@@ -382,6 +384,7 @@ function VirtualChatMessage(props: {
               onEdit={() => setEditing(true)}
               onRegenerate={props.listProps.onRegenerateMessage}
               onContinue={props.listProps.onContinueMessage}
+              onDelete={props.listProps.onDeleteMessage}
               onBranch={props.listProps.onBranchMessage}
               onToggleBookmark={props.listProps.onToggleBookmark}
               onSwitchVariant={props.listProps.onSwitchVariant}
@@ -515,6 +518,7 @@ function MessageActions(props: {
   onEdit: () => void
   onRegenerate: (message: UIMessage) => void
   onContinue: (message: UIMessage) => void
+  onDelete: (message: UIMessage) => void
   onBranch: (message: UIMessage) => void
   onToggleBookmark: (message: UIMessage) => void
   onSwitchVariant: (message: UIMessage, index: number) => void
@@ -707,6 +711,16 @@ function MessageActions(props: {
         >
           <GitBranch class="size-3 shrink-0" aria-hidden="true" />
           Branch
+        </button>
+        <button
+          type="button"
+          class={ACTION_BUTTON_CLASS}
+          disabled={props.isLoading()}
+          aria-label="Delete this message"
+          onClick={() => props.onDelete(props.message)}
+        >
+          <Trash class="size-3 shrink-0" aria-hidden="true" />
+          Delete
         </button>
       </div>
     </Show>
