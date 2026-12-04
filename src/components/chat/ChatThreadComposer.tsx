@@ -441,11 +441,6 @@ function ComposerInputRow(props: { props: ChatThreadComposerProps }) {
           type="submit"
           class="bg-primary text-primary-foreground hover:bg-primary/90 rounded-xl px-4 py-2 text-sm font-medium disabled:opacity-50"
           disabled={!props.props.canSend()}
-          aria-label={
-            props.props.isLoading()
-              ? 'Queue message to send when the reply finishes'
-              : 'Send message'
-          }
           title={
             props.props.isLoading()
               ? 'Sends when the current reply finishes'
