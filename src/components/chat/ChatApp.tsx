@@ -51,8 +51,20 @@ import {
   takeOpenRouterCallbackCode,
 } from '../../lib/openrouter-oauth'
 import { useChatActions, useChatStore } from '../../store/chat.hooks'
-import { chatSelectors, chatStore } from '../../store/chat.store'
+import {
+  NEW_CHAT_TITLE,
+  chatSelectors,
+  chatStore,
+} from '../../store/chat.store'
 import { lookup, maybe } from '../../lib/nullable'
+import {
+  UNDO_TOAST_MS,
+  loadChatTrash,
+  pushTrashEntry,
+  saveChatTrash,
+  takeTrashEntry,
+} from '../../lib/chat-trash'
+import type { TrashEntry } from '../../lib/chat-trash'
 import ChatThread from './ChatThread'
 import {
   OUTLINE_OPEN_LS_KEY,
@@ -124,6 +136,11 @@ const ChatAppShortcutsModal = lazy(() =>
     default: m.ChatAppShortcutsModal,
   })),
 )
+const ChatAppTrashModal = lazy(() =>
+  import('./ChatAppTrashModal').then((m) => ({
+    default: m.ChatAppTrashModal,
+  })),
+)
 
 /** Warms the modal chunks right after first render so keyboard shortcuts feel instant. */
 function preloadModals() {
@@ -134,6 +151,7 @@ function preloadModals() {
   void import('./ChatAppSkillsModal')
   void import('./ChatAppSnippetsModal')
   void import('./ChatAppProjectModal')
+  void import('./ChatAppTrashModal')
 }
 
 /** Latches true once `open` has been true, so lazy modals load on first use. */
@@ -232,6 +250,13 @@ export default function ChatApp() {
   const [zen, setZen] = createSignal(false)
   const [snippets, setSnippets] = createSignal<Snippet[]>([])
   const [snippetsOpen, setSnippetsOpen] = createSignal(false)
+  const [trashOpen, setTrashOpen] = createSignal(false)
+  const [trash, setTrash] = createSignal<TrashEntry[]>(loadChatTrash())
+  const [deleteToast, setDeleteToast] = createSignal<{
+    id: string
+    title: string
+  } | null>(null)
+  let deleteToastTimer: ReturnType<typeof setTimeout> | undefined
   const outlineMessages = useChatStore((state) => {
     const id = state.currentConversationId
     return id ? (lookup(state.messagesByConversationId, id) ?? []) : []
@@ -715,6 +740,64 @@ export default function ChatApp() {
     input.click()
   }
 
+  function persistTrash(next: TrashEntry[]) {
+    saveChatTrash(next)
+    setTrash(next)
+  }
+
+  function deleteConversationWithUndo(id: string) {
+    const state = chatStore.state
+    const conversation = lookup(state.conversationsById, id)
+    if (!conversation) return
+    const messages = state.messagesByConversationId[id] ?? []
+    const orderIndex = state.conversationOrder.indexOf(id)
+    const entry: TrashEntry = {
+      deletedAt: Date.now(),
+      orderIndex: orderIndex < 0 ? 0 : orderIndex,
+      conversation,
+      messages,
+    }
+    persistTrash(pushTrashEntry(trash(), entry))
+    actions.deleteConversation(id)
+    setDeleteToast({
+      id,
+      title: conversation.title.trim() || NEW_CHAT_TITLE,
+    })
+    clearTimeout(deleteToastTimer)
+    deleteToastTimer = setTimeout(() => setDeleteToast(null), UNDO_TOAST_MS)
+  }
+
+  function restoreFromTrash(id: string) {
+    const { next, entry } = takeTrashEntry(trash(), id)
+    if (!entry) return
+    persistTrash(next)
+    actions.restoreConversation(
+      entry.conversation,
+      entry.messages,
+      entry.orderIndex,
+    )
+    if (deleteToast()?.id === id) {
+      clearTimeout(deleteToastTimer)
+      setDeleteToast(null)
+    }
+    collapseSidebarIfNarrow()
+  }
+
+  function discardFromTrash(id: string) {
+    const { next } = takeTrashEntry(trash(), id)
+    persistTrash(next)
+    if (deleteToast()?.id === id) {
+      clearTimeout(deleteToastTimer)
+      setDeleteToast(null)
+    }
+  }
+
+  function undoDeleteToast() {
+    const toast = deleteToast()
+    if (!toast) return
+    restoreFromTrash(toast.id)
+  }
+
   function focusChatComposer() {
     const el = document.querySelector<HTMLTextAreaElement>(
       '[data-chat-composer]',
@@ -793,6 +876,11 @@ export default function ChatApp() {
       if (snippetsOpen()) {
         event.preventDefault()
         setSnippetsOpen(false)
+        return
+      }
+      if (trashOpen()) {
+        event.preventDefault()
+        setTrashOpen(false)
         return
       }
       if (openRouterApiKeyModalOpen()) {
@@ -963,6 +1051,12 @@ export default function ChatApp() {
         label: 'Import chats',
         keywords: 'backup chatgpt json restore upload',
         run: pickChatsToImport,
+      },
+      {
+        id: 'recentlyDeleted',
+        label: 'Recently deleted…',
+        keywords: 'trash undo restore recover recycle bin',
+        run: () => setTrashOpen(true),
       },
       {
         id: 'openInsights',
@@ -1236,6 +1330,7 @@ export default function ChatApp() {
   const personasOpened = useEverOpened(personasOpen)
   const skillsOpened = useEverOpened(skillsLibraryOpen)
   const snippetsOpened = useEverOpened(snippetsOpen)
+  const trashOpened = useEverOpened(trashOpen)
   const projectModalOpened = useEverOpened(projectModalOpen)
   const tourOpened = useEverOpened(tourOpen)
   const shortcutsOpened = useEverOpened(shortcutsHelpOpen)
@@ -1257,7 +1352,7 @@ export default function ChatApp() {
           currentConversationId={currentConversationId}
           onSelectConversation={selectConversation}
           onCreateConversation={createConversationFromSidebar}
-          onDeleteConversation={(id) => actions.deleteConversation(id)}
+          onDeleteConversation={deleteConversationWithUndo}
           getSearchCorpus={searchCorpus}
           openRouterApiKeyApplied={openRouterApiKeyApplied}
           openRouterApiKeyModalOpen={openRouterApiKeyModalOpen}
@@ -1523,6 +1618,21 @@ export default function ChatApp() {
           onClose={() => setPaletteOpen(false)}
         />
 
+        <Show when={trashOpened()}>
+          <Loading>
+            <ChatAppTrashModal
+              open={trashOpen}
+              entries={trash}
+              onRestore={(id) => {
+                restoreFromTrash(id)
+                setTrashOpen(false)
+              }}
+              onDiscard={discardFromTrash}
+              onClose={() => setTrashOpen(false)}
+            />
+          </Loading>
+        </Show>
+
         <Show when={importToast()}>
           <div
             role="status"
@@ -1530,6 +1640,27 @@ export default function ChatApp() {
           >
             {importToast()}
           </div>
+        </Show>
+
+        <Show when={deleteToast()}>
+          {(toast) => (
+            <div
+              role="status"
+              aria-live="polite"
+              class="bg-card text-card-foreground border-border fixed right-4 bottom-4 z-50 flex max-w-sm items-center gap-3 rounded-lg border px-3 py-2 text-sm shadow-lg"
+            >
+              <span class="min-w-0 flex-1 truncate">
+                Deleted “{toast().title}”
+              </span>
+              <button
+                type="button"
+                class="border-border hover:bg-muted shrink-0 rounded-md border px-2 py-0.5 text-xs font-medium"
+                onClick={undoDeleteToast}
+              >
+                Undo
+              </button>
+            </div>
+          )}
         </Show>
 
         <Show when={tourOpened()}>

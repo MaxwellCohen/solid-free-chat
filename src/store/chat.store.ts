@@ -1065,6 +1065,41 @@ export const chatActions = {
     })
   },
 
+  /**
+   * Re-insert a soft-deleted chat (from trash/undo). No-op when the id
+   * already exists so a double-undo cannot clobber a newer chat.
+   */
+  restoreConversation(
+    conversation: ChatConversation,
+    messages: ChatUIMessage[],
+    orderIndex = 0,
+  ) {
+    chatStore.setState((s) => {
+      if (conversation.id in s.conversationsById) return s
+      const conversationOrder = s.conversationOrder.filter(
+        (id) => id !== conversation.id,
+      )
+      const idx = Math.min(
+        Math.max(0, orderIndex),
+        conversationOrder.length,
+      )
+      conversationOrder.splice(idx, 0, conversation.id)
+      return {
+        ...s,
+        conversationOrder,
+        conversationsById: {
+          ...s.conversationsById,
+          [conversation.id]: conversation,
+        },
+        messagesByConversationId: {
+          ...s.messagesByConversationId,
+          [conversation.id]: messages,
+        },
+        currentConversationId: conversation.id,
+      }
+    })
+  },
+
   recordConversationTokenUsage(
     conversationId: string,
     usage: Omit<TokenUsageSnapshot, 'recordedAt'>,
