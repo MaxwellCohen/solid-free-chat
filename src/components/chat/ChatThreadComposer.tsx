@@ -36,6 +36,11 @@ type ChatThreadComposerProps = {
   onToggleDictation?: () => void
   onPickSlash?: (command: SlashCommand) => void
   snippets?: () => Snippet[]
+  /** Set while a message is waiting for the current reply to finish. */
+  queuedPreview?: () => string | null
+  queuedCanSendNow?: () => boolean
+  onCancelQueued?: () => void
+  onSendQueued?: () => void
 }
 
 export function ChatThreadComposer(props: ChatThreadComposerProps) {
@@ -56,6 +61,7 @@ export function ChatThreadComposer(props: ChatThreadComposerProps) {
         </Show>
         <AttachmentPickerRow props={props} />
         <ComposerFeedback props={props} />
+        <QueuedMessage props={props} />
         <PendingAttachmentList props={props} />
         <ComposerInputRow props={props} />
       </div>
@@ -172,6 +178,40 @@ function ComposerFeedback(props: { props: ChatThreadComposerProps }) {
         )}
       </Show>
     </>
+  )
+}
+
+function QueuedMessage(props: { props: ChatThreadComposerProps }) {
+  return (
+    <Show when={props.props.queuedPreview?.()}>
+      {(preview) => (
+        <div
+          class="border-border bg-muted/60 flex flex-wrap items-center gap-2 rounded-xl border px-3 py-1.5 text-xs"
+          role="status"
+          aria-live="polite"
+        >
+          <span class="min-w-0 flex-1 truncate">Next: {preview()}</span>
+          <Show when={props.props.queuedCanSendNow?.()}>
+            <button
+              type="button"
+              class="font-medium underline"
+              aria-label="Send queued message now"
+              onClick={() => props.props.onSendQueued?.()}
+            >
+              Send now
+            </button>
+          </Show>
+          <button
+            type="button"
+            class="text-muted-foreground hover:text-foreground font-medium"
+            aria-label="Cancel queued message"
+            onClick={() => props.props.onCancelQueued?.()}
+          >
+            Cancel
+          </button>
+        </div>
+      )}
+    </Show>
   )
 }
 
@@ -401,8 +441,13 @@ function ComposerInputRow(props: { props: ChatThreadComposerProps }) {
           type="submit"
           class="bg-primary text-primary-foreground hover:bg-primary/90 rounded-xl px-4 py-2 text-sm font-medium disabled:opacity-50"
           disabled={!props.props.canSend()}
+          title={
+            props.props.isLoading()
+              ? 'Sends when the current reply finishes'
+              : undefined
+          }
         >
-          Send
+          {props.props.isLoading() ? 'Queue' : 'Send'}
         </button>
         <Show when={props.props.dictationSupported}>
           <button

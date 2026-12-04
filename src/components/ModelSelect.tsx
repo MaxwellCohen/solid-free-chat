@@ -1,4 +1,4 @@
-import { For, createSignal, onSettled } from 'solid-js'
+import { createSignal, onSettled } from 'solid-js'
 import {
   loadAllModelOptions,
   storeToolModelSelection,
@@ -6,6 +6,7 @@ import {
 import type { ModelSelection } from '../lib/model-options'
 import type { ChatModelOption } from '../lib/chat-models'
 import { getProvider } from '../lib/providers'
+import { FilterableModelSelect } from './FilterableModelSelect'
 
 /** Model picker spanning all keyed providers; used outside the chat page. */
 export function ModelSelect(props: {
@@ -26,26 +27,20 @@ export function ModelSelect(props: {
   }
   const multi = () => new Set(options().map((o) => o.providerId)).size > 1
   return (
-    <select
-      aria-label="Model"
+    <FilterableModelSelect
+      label="Model"
+      value={() => encode(props.value().providerId, props.value().modelId)}
+      options={list}
       class="border-input bg-background max-w-64 min-w-0 rounded-lg border px-2 py-1.5 text-sm"
-      value={encode(props.value().providerId, props.value().modelId)}
-      onChange={(e) => {
-        const raw = e.currentTarget.value
+      format={(m) =>
+        `${multi() ? `${getProvider(m.providerId).name}: ` : ''}${m.name}`
+      }
+      onChange={(raw) => {
         const i = raw.indexOf('\n')
         const next = { providerId: raw.slice(0, i), modelId: raw.slice(i + 1) }
         storeToolModelSelection(next)
         props.onChange(next)
       }}
-    >
-      <For each={list()}>
-        {(m) => (
-          <option value={encode(m.providerId ?? 'openrouter', m.id)}>
-            {multi() ? `${getProvider(m.providerId).name}: ` : ''}
-            {m.name}
-          </option>
-        )}
-      </For>
-    </select>
+    />
   )
 }

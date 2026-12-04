@@ -41,6 +41,8 @@ export type ChatUIMessage = UIMessage & {
   bookmarked?: boolean
   /** Wall-clock ms the model run took (assistant replies only). */
   elapsedMs?: number
+  /** Reply stopped because it hit a token / length cap; offer Continue. */
+  truncated?: boolean
   /**
    * All versions of this reply (oldest first), including the active one.
    * `parts`/`tokenUsage` always mirror `variants[variantIndex]`, so the active
@@ -442,14 +444,21 @@ const MESSAGE_ROLES = new Set(['system', 'user', 'assistant'])
 
 function normalizeMessage(raw: unknown): ChatUIMessage | null {
   if (!raw || typeof raw !== 'object') return null
-  const { bookmarked, variants, variantIndex, elapsedMs, ...message } =
-    raw as UIMessage & {
-      elapsedMs?: unknown
-      tokenUsage?: unknown
-      bookmarked?: unknown
-      variants?: unknown
-      variantIndex?: unknown
-    }
+  const {
+    bookmarked,
+    variants,
+    variantIndex,
+    elapsedMs,
+    truncated,
+    ...message
+  } = raw as UIMessage & {
+    elapsedMs?: unknown
+    tokenUsage?: unknown
+    bookmarked?: unknown
+    truncated?: unknown
+    variants?: unknown
+    variantIndex?: unknown
+  }
   if (typeof message.id !== 'string' || !message.id) return null
   if (!MESSAGE_ROLES.has(message.role)) return null
   if (!Array.isArray(message.parts)) return null
@@ -478,6 +487,7 @@ function normalizeMessage(raw: unknown): ChatUIMessage | null {
         }
       : {}),
     ...(bookmarked === true ? { bookmarked: true } : {}),
+    ...(truncated === true ? { truncated: true } : {}),
     ...(typeof elapsedMs === 'number' &&
     Number.isFinite(elapsedMs) &&
     elapsedMs > 0
@@ -1055,6 +1065,38 @@ export const chatActions = {
     })
   },
 
+  /**
+   * Re-insert a soft-deleted chat (from trash/undo). No-op when the id
+   * already exists so a double-undo cannot clobber a newer chat.
+   */
+  restoreConversation(
+    conversation: ChatConversation,
+    messages: ChatUIMessage[],
+    orderIndex = 0,
+  ) {
+    chatStore.setState((s) => {
+      if (conversation.id in s.conversationsById) return s
+      const conversationOrder = s.conversationOrder.filter(
+        (id) => id !== conversation.id,
+      )
+      const idx = Math.min(Math.max(0, orderIndex), conversationOrder.length)
+      conversationOrder.splice(idx, 0, conversation.id)
+      return {
+        ...s,
+        conversationOrder,
+        conversationsById: {
+          ...s.conversationsById,
+          [conversation.id]: conversation,
+        },
+        messagesByConversationId: {
+          ...s.messagesByConversationId,
+          [conversation.id]: messages,
+        },
+        currentConversationId: conversation.id,
+      }
+    })
+  },
+
   recordConversationTokenUsage(
     conversationId: string,
     usage: Omit<TokenUsageSnapshot, 'recordedAt'>,
@@ -1175,6 +1217,22 @@ export function attachTokenUsageToLastAssistantMessage(
   for (let i = next.length - 1; i >= 0; i--) {
     if (next[i].role === 'assistant') {
       next[i] = { ...next[i], tokenUsage: usage }
+      break
+    }
+  }
+  return next
+}
+
+/** Mark (or clear) truncation on the last assistant message. */
+export function attachTruncatedToLastAssistantMessage(
+  messages: ChatUIMessage[],
+  truncated: boolean,
+): ChatUIMessage[] {
+  const next = messages.slice()
+  for (let i = next.length - 1; i >= 0; i--) {
+    if (next[i].role === 'assistant') {
+      const { truncated: _was, ...rest } = next[i]
+      next[i] = truncated ? { ...rest, truncated: true } : rest
       break
     }
   }

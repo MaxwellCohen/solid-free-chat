@@ -23,7 +23,7 @@ import { runAgent } from '../lib/harness/run-agent-lazy'
 import { isEditableTarget } from '../lib/keyboard-shortcuts'
 import { loadAllModelOptions } from '../lib/model-options'
 import { loadStoredApiKey } from '../lib/openrouter-key-storage'
-import { getProvider } from '../lib/providers'
+import { FilterableModelSelect } from '../components/FilterableModelSelect'
 
 export const Route = createFileRoute('/study')({
   component: Study,
@@ -267,23 +267,14 @@ function Study() {
                 >
                   Use current chat
                 </button>
-                <select
-                  aria-label="Study model"
+                <FilterableModelSelect
+                  label="Study model"
+                  placeholder="Choose model…"
                   class="border-input bg-background max-w-64 min-w-0 rounded-lg border px-2 py-1.5 text-sm"
-                  value={pick()}
-                  onChange={(e) => setPick(e.currentTarget.value)}
-                >
-                  <option value="">Choose model…</option>
-                  <For each={options()}>
-                    {(m) => (
-                      <option
-                        value={encode(m.providerId ?? 'openrouter', m.id)}
-                      >
-                        {getProvider(m.providerId).name}: {m.name}
-                      </option>
-                    )}
-                  </For>
-                </select>
+                  value={pick}
+                  options={options}
+                  onChange={setPick}
+                />
               </div>
               <textarea
                 aria-label="Study source text"

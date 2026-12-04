@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { DEFAULT_CHAT_MODEL } from '../lib/chat-models'
 import { DEFAULT_ENABLED_TOOL_IDS } from '../lib/harness/tools'
 import {
+  attachTruncatedToLastAssistantMessage,
   normalizeChatAppState,
   snapshotVariants,
   switchVariantInMessages,
@@ -321,6 +322,41 @@ describe('elapsedMs', () => {
     expect(out?.[0].elapsedMs).toBe(1234)
     expect(out?.[1].elapsedMs).toBeUndefined()
     expect(out?.[2].elapsedMs).toBeUndefined()
+  })
+})
+
+describe('truncated', () => {
+  it('keeps truncated:true and drops other values', () => {
+    const state = normalizeChatAppState({
+      conversationOrder: ['c'],
+      conversationsById: {
+        c: { id: 'c', title: 't', updatedAt: 1, skillIds: [] },
+      },
+      messagesByConversationId: {
+        c: [
+          { id: 'a', role: 'assistant', parts: [], truncated: true },
+          { id: 'b', role: 'assistant', parts: [], truncated: false },
+          { id: 'c', role: 'assistant', parts: [], truncated: 'yes' },
+        ],
+      },
+      currentConversationId: 'c',
+    })
+    const out = state?.messagesByConversationId.c
+    expect(out?.[0].truncated).toBe(true)
+    expect(out?.[1].truncated).toBeUndefined()
+    expect(out?.[2].truncated).toBeUndefined()
+  })
+
+  it('attachTruncatedToLastAssistantMessage sets and clears the flag', () => {
+    const msgs = [
+      { id: 'u', role: 'user', parts: [] },
+      { id: 'a', role: 'assistant', parts: [] },
+    ] as ChatUIMessage[]
+    const marked = attachTruncatedToLastAssistantMessage(msgs, true)
+    expect(marked[1].truncated).toBe(true)
+    expect(
+      attachTruncatedToLastAssistantMessage(marked, false)[1].truncated,
+    ).toBe(undefined)
   })
 })
 

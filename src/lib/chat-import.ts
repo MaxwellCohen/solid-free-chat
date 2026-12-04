@@ -40,6 +40,33 @@ function partsText(parts: unknown): string {
     .trim()
 }
 
+const TEXT_CONTENT_TYPES = new Set(['text', 'multimodal_text'])
+
+function messageTime(node: GptNode): number {
+  const t = node.message?.create_time
+  return typeof t === 'number' && Number.isFinite(t) ? t : -1
+}
+
+/** Leaf with the latest message time. Ties keep the later key. */
+function latestLeafId(mapping: Record<string, GptNode>): string | null {
+  const parents = new Set(
+    Object.values(mapping).map((n) =>
+      typeof n.parent === 'string' ? n.parent : '',
+    ),
+  )
+  let bestId: string | null = null
+  let bestTime = -Infinity
+  for (const [id, node] of Object.entries(mapping)) {
+    if (parents.has(id)) continue
+    const time = messageTime(node)
+    if (bestId === null || time >= bestTime) {
+      bestId = id
+      bestTime = time
+    }
+  }
+  return bestId
+}
+
 /** Walks `current_node` up through parents and returns user/assistant text messages in order. */
 export function linearizeChatGptConversation(
   conv: GptConversation,
@@ -49,14 +76,7 @@ export function linearizeChatGptConversation(
   let nodeId: string | null =
     typeof conv.current_node === 'string' ? conv.current_node : null
   if (!nodeId || !(nodeId in mapping)) {
-    // Fallback: a leaf (node nobody lists as parent) with latest message time.
-    const parents = new Set(
-      Object.values(mapping).map((n) =>
-        typeof n.parent === 'string' ? n.parent : '',
-      ),
-    )
-    const leaves = Object.entries(mapping).filter(([id]) => !parents.has(id))
-    nodeId = leaves.length ? leaves[leaves.length - 1][0] : null
+    nodeId = latestLeafId(mapping)
   }
   const chain: GptNode[] = []
   const seen = new Set<string>()
@@ -72,7 +92,11 @@ export function linearizeChatGptConversation(
     const m = node.message
     const role = m?.author?.role
     if (!m || (role !== 'user' && role !== 'assistant')) continue
-    if (m.content?.content_type && m.content.content_type !== 'text') continue
+    const contentType = m.content?.content_type
+    // Image-only and hidden types (code, thoughts) have no transcript text.
+    // multimodal_text still carries the user's words next to an image.
+    if (typeof contentType === 'string' && !TEXT_CONTENT_TYPES.has(contentType))
+      continue
     const text = partsText(m.content?.parts)
     if (!text) continue
     out.push({

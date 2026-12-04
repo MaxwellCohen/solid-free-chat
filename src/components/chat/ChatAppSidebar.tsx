@@ -5,6 +5,7 @@ import {
   createMemo,
   createSignal,
   onCleanup,
+  onSettled,
 } from 'solid-js'
 import {
   ChevronRight,
@@ -22,6 +23,7 @@ import {
 import type { ChatConversation, ChatProject } from '../../store/chat.hooks'
 import { NEW_CHAT_TITLE, chatActions } from '../../store/chat.store'
 import { formatCost } from '../../lib/usage-cost'
+import { formatRelativeTime } from '../../lib/relative-time'
 import {
   addTag,
   collectTags,
@@ -385,6 +387,11 @@ function ConversationNav(props: {
   props: ChatAppSidebarProps
   tag: string | null
 }) {
+  const [now, setNow] = createSignal(Date.now())
+  onSettled(() => {
+    const id = setInterval(() => setNow(Date.now()), 60_000)
+    return () => clearInterval(id)
+  })
   const [collapsed, setCollapsed] = createSignal<Set<string>>(
     loadCollapsedProjects(),
   )
@@ -409,6 +416,7 @@ function ConversationNav(props: {
       {(conversation) => (
         <ConversationListItem
           conversation={conversation()}
+          now={now}
           projects={props.props.projects}
           currentConversationId={props.props.currentConversationId}
           onSelectConversation={props.props.onSelectConversation}
@@ -424,6 +432,16 @@ function ConversationNav(props: {
       class="min-h-0 flex-1 overflow-y-auto"
       aria-label="Conversations"
     >
+      <Show when={visible().length === 0}>
+        <p
+          class="text-muted-foreground px-4 py-6 text-center text-sm"
+          role="status"
+        >
+          {props.tag
+            ? 'No chats with this tag'
+            : 'No chats yet — start a new one'}
+        </p>
+      </Show>
       <Show when={grouped().pinned.length > 0}>
         <h3 class="text-muted-foreground px-4 pt-1 pb-1 text-xs font-medium">
           Pinned
@@ -510,6 +528,7 @@ function ConversationNav(props: {
 
 function ConversationListItem(props: {
   conversation: ChatConversation
+  now: () => number
   projects: () => ChatProject[]
   onNewProject: () => void
   currentConversationId: () => string | null
@@ -582,6 +601,16 @@ function ConversationListItem(props: {
           <span class="block truncate">
             {props.conversation.title || NEW_CHAT_TITLE}
           </span>
+          <span
+            class="text-muted-foreground mt-0.5 block text-[11px] tabular-nums"
+            title={new Date(props.conversation.updatedAt).toLocaleString()}
+          >
+            {formatRelativeTime(props.conversation.updatedAt, props.now())}
+            <Show when={(props.conversation.sessionTotalCost ?? 0) > 0}>
+              {' · '}
+              {formatCost(props.conversation.sessionTotalCost ?? 0)}
+            </Show>
+          </span>
           <Show when={(props.conversation.tags?.length ?? 0) > 0}>
             <span class="mt-0.5 flex flex-wrap gap-1" data-testid="row-tags">
               <For each={props.conversation.tags}>
@@ -591,11 +620,6 @@ function ConversationListItem(props: {
                   </span>
                 )}
               </For>
-            </span>
-          </Show>
-          <Show when={(props.conversation.sessionTotalCost ?? 0) > 0}>
-            <span class="text-muted-foreground block text-xs">
-              {formatCost(props.conversation.sessionTotalCost ?? 0)}
             </span>
           </Show>
         </button>

@@ -104,3 +104,33 @@ describe('conversation tags', () => {
     expect(chatStore.state.conversationsById[id].tags).toBeUndefined()
   })
 })
+
+describe('restoreConversation', () => {
+  it('reinserts a deleted chat at the remembered index and ignores duplicates', () => {
+    chatActions.resetToEmpty()
+    chatActions.createConversation()
+    chatActions.createConversation()
+    const [first, second] = chatStore.state.conversationOrder
+    const conversation = chatStore.state.conversationsById[second]
+    const messages = [
+      {
+        id: 'm1',
+        role: 'user',
+        parts: [{ type: 'text', content: 'hi' }],
+      },
+    ] as never
+    chatActions.setConversationMessages(second, messages)
+    chatActions.deleteConversation(second)
+    expect(ids()).toEqual([first])
+
+    chatActions.restoreConversation(conversation, messages, 1)
+    expect(ids()).toEqual([first, second])
+    expect(chatStore.state.messagesByConversationId[second]).toEqual(messages)
+    expect(chatStore.state.currentConversationId).toBe(second)
+
+    chatActions.restoreConversation({ ...conversation, title: 'Nope' }, [], 0)
+    expect(chatStore.state.conversationsById[second].title).toBe(
+      conversation.title,
+    )
+  })
+})
