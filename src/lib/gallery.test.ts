@@ -199,6 +199,7 @@ describe('runGallery', () => {
 
   it('stops after too many consecutive failures', async () => {
     const runner: GalleryRunner = async function* () {
+      yield ''
       throw new Error('boom')
     }
     const res = await runGallery({

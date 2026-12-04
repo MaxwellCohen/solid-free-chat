@@ -201,6 +201,14 @@ export function wasContinuePrompt(messages: UIMessage[]): boolean {
   return false
 }
 
+/** True when this user bubble is the hidden Continue prompt. */
+export function isContinuePromptMessage(message: UIMessage): boolean {
+  return (
+    message.role === 'user' &&
+    messageToPlainText(message).trim() === CONTINUE_PROMPT
+  )
+}
+
 /** Drop the message with `id`; null when it is not in the list. */
 export function deleteMessageById<T extends { id: string }>(
   messages: T[],

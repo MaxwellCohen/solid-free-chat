@@ -829,9 +829,8 @@ function ChatThreadSession(props: {
     const target = message as ChatUIMessage
     if (msgs[msgs.length - 1]?.id !== target.id) return
     if (!target.truncated) return
-    chat.setMessages(
-      attachTruncatedToLastAssistantMessage(msgs, false) as UIMessage[],
-    )
+    // Keep `truncated` until a later reply replaces this as last assistant, so
+    // a failed Continue still offers the button again after the prompt is removed.
     const sendPromise = chat.sendMessage(CONTINUE_PROMPT)
     scheduleCommitCurrentMessages()
     await sendPromise

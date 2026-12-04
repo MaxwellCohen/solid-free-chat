@@ -32,6 +32,7 @@ import type { ChatUIMessage } from '../../store/chat.store'
 import {
   formatReplyTokenLine,
   formatSpeedLine,
+  isContinuePromptMessage,
   messageToPlainText,
   userMessageToResendParts,
   withEditedText,
@@ -345,10 +346,25 @@ function VirtualChatMessage(props: {
             <Show
               when={editing()}
               fallback={
-                <MessageBubble
-                  message={msg()}
-                  focused={props.listProps.focusedMessageId?.() === msg().id}
-                />
+                <Show
+                  when={isContinuePromptMessage(msg())}
+                  fallback={
+                    <MessageBubble
+                      message={msg()}
+                      focused={
+                        props.listProps.focusedMessageId?.() === msg().id
+                      }
+                    />
+                  }
+                >
+                  <p
+                    data-testid="continue-notice"
+                    class="text-muted-foreground px-1 py-0.5 text-center text-xs"
+                    role="status"
+                  >
+                    Continued truncated reply
+                  </p>
+                </Show>
               }
             >
               <EditMessageForm
@@ -374,28 +390,34 @@ function VirtualChatMessage(props: {
               }
               sessionTotalSuffix={props.listProps.sessionTotalSuffix}
             />
-            <MessageActions
-              message={msg()}
-              isLastAssistant={
-                props.virtualItem().index ===
-                props.listProps.lastAssistantMessageIndex()
-              }
-              isLoading={props.listProps.isLoading}
-              onEdit={() => setEditing(true)}
-              onRegenerate={props.listProps.onRegenerateMessage}
-              onContinue={props.listProps.onContinueMessage}
-              onDelete={props.listProps.onDeleteMessage}
-              onBranch={props.listProps.onBranchMessage}
-              onToggleBookmark={props.listProps.onToggleBookmark}
-              onSwitchVariant={props.listProps.onSwitchVariant}
-            />
-            <UserResendButton
-              message={msg()}
-              isLoading={props.listProps.isLoading}
-              failedUserMessage={props.listProps.failedUserMessage}
-              onResendUserMessage={props.listProps.onResendUserMessage}
-              retryWaitMs={props.retryWaitMs}
-            />
+            <Show when={!isContinuePromptMessage(msg())}>
+              <MessageActions
+                message={msg()}
+                isLastMessage={
+                  props.virtualItem().index ===
+                  props.listProps.messages().length - 1
+                }
+                isLastAssistant={
+                  props.virtualItem().index ===
+                  props.listProps.lastAssistantMessageIndex()
+                }
+                isLoading={props.listProps.isLoading}
+                onEdit={() => setEditing(true)}
+                onRegenerate={props.listProps.onRegenerateMessage}
+                onContinue={props.listProps.onContinueMessage}
+                onDelete={props.listProps.onDeleteMessage}
+                onBranch={props.listProps.onBranchMessage}
+                onToggleBookmark={props.listProps.onToggleBookmark}
+                onSwitchVariant={props.listProps.onSwitchVariant}
+              />
+              <UserResendButton
+                message={msg()}
+                isLoading={props.listProps.isLoading}
+                failedUserMessage={props.listProps.failedUserMessage}
+                onResendUserMessage={props.listProps.onResendUserMessage}
+                retryWaitMs={props.retryWaitMs}
+              />
+            </Show>
           </div>
         </article>
       )}
@@ -480,7 +502,7 @@ function UserResendButton(props: {
   retryWaitMs: () => number
 }) {
   const failed = () => props.failedUserMessage()?.id === props.message.id
-  const waiting = () => failed() && props.retryWaitMs() > 0
+  const waiting = () => props.retryWaitMs() > 0
   return (
     <Show
       when={
@@ -497,12 +519,16 @@ function UserResendButton(props: {
             ? waiting()
               ? retryButtonLabel(props.retryWaitMs())
               : 'Retry this failed message'
-            : 'Resend this message'
+            : waiting()
+              ? retryButtonLabel(props.retryWaitMs())
+              : 'Resend this message'
         }
         onClick={() => void props.onResendUserMessage(props.message)}
       >
         <RotateCw class="size-3 shrink-0" aria-hidden="true" />
-        {failed() ? retryButtonLabel(props.retryWaitMs()) : 'Resend'}
+        {failed() || waiting()
+          ? retryButtonLabel(props.retryWaitMs())
+          : 'Resend'}
       </button>
     </Show>
   )
@@ -513,6 +539,7 @@ const ACTION_BUTTON_CLASS =
 
 function MessageActions(props: {
   message: ChatUIMessage
+  isLastMessage: boolean
   isLastAssistant: boolean
   isLoading: () => boolean
   onEdit: () => void
@@ -670,7 +697,8 @@ function MessageActions(props: {
           when={
             props.message.role === 'assistant' &&
             props.message.truncated === true &&
-            props.isLastAssistant
+            props.isLastAssistant &&
+            props.isLastMessage
           }
         >
           <button

@@ -217,15 +217,16 @@ export function stopSpeaking() {
 /** Speak markdown for `id`, cancelling any other message. */
 export function speak(id: string, markdown: string) {
   if (!isSpeechSynthesisSupported()) return
-  speechSynthesis.cancel()
+  // Bump first so cancel()'s interrupted onerror from the previous run is ignored.
+  const generation = ++speakGeneration
   clearChromeKeepalive()
+  speechSynthesis.cancel()
   const text = markdownToSpeechText(markdown)
   const chunks = splitSpeechChunks(text)
   if (chunks.length === 0) {
     setSpeakingId(null)
     return
   }
-  const generation = ++speakGeneration
   setSpeakingId(id)
   startChromeKeepalive()
 
@@ -237,8 +238,12 @@ export function speak(id: string, markdown: string) {
       return
     }
     const u = new SpeechSynthesisUtterance(chunks[index])
-    u.onend = () => speakNext(index + 1)
+    u.onend = () => {
+      if (generation !== speakGeneration) return
+      speakNext(index + 1)
+    }
     u.onerror = () => {
+      if (generation !== speakGeneration) return
       if (speakingId() === id) setSpeakingId(null)
       clearChromeKeepalive()
     }

@@ -3,6 +3,7 @@ import type { UIMessage } from '@tanstack/ai-client'
 import {
   CONTINUE_PROMPT,
   FINAL_ANSWER_NUDGE,
+  isContinuePromptMessage,
   deleteMessageById,
   deleteMessageTurn,
   formatSpeedLine,
@@ -134,6 +135,7 @@ describe('continue helpers', () => {
       parts: [{ type: 'text', content: CONTINUE_PROMPT }],
     } as UIMessage
     expect(wasContinuePrompt([cont])).toBe(true)
+    expect(isContinuePromptMessage(cont)).toBe(true)
     expect(
       wasContinuePrompt([
         cont,
@@ -143,6 +145,13 @@ describe('continue helpers', () => {
           parts: [{ type: 'text', content: 'ok' }],
         } as UIMessage,
       ]),
+    ).toBe(false)
+    expect(
+      isContinuePromptMessage({
+        id: 'u2',
+        role: 'user',
+        parts: [{ type: 'text', content: 'ok' }],
+      } as UIMessage),
     ).toBe(false)
   })
 })
