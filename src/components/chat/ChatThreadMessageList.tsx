@@ -37,7 +37,12 @@ import {
 } from './chat-thread-utils'
 import { MessageParts } from './ChatMessageParts'
 import { STARTER_PROMPTS } from '../../lib/starter-prompts'
-import { classifyChatError } from '../../lib/chat-error'
+import {
+  classifyChatError,
+  retryButtonLabel,
+  retryReadyAt,
+  retryRemainingMs,
+} from '../../lib/chat-error'
 
 const MESSAGE_GAP_PX = 16
 const ESTIMATED_MESSAGE_HEIGHT_PX = 96
@@ -96,6 +101,27 @@ export function ChatThreadMessageList(props: ChatThreadMessageListProps) {
 
   const [awayFromEnd, setAwayFromEnd] = createSignal(false)
   const [replyStatus, setReplyStatus] = createSignal('')
+  const [retryNow, setRetryNow] = createSignal(Date.now())
+  const [retryAt, setRetryAt] = createSignal<number | null>(null)
+  createEffect(
+    () => props.error(),
+    (err) => {
+      if (!err) {
+        setRetryAt(null)
+        return
+      }
+      const seconds = classifyChatError(err, {
+        providerName: props.providerName,
+      }).retryAfterSeconds
+      const at = retryReadyAt(Date.now(), seconds)
+      setRetryAt(at)
+      setRetryNow(Date.now())
+      if (at == null) return
+      const id = setInterval(() => setRetryNow(Date.now()), 250)
+      return () => clearInterval(id)
+    },
+  )
+  const retryWaitMs = () => retryRemainingMs(retryNow(), retryAt())
 
   function updateAwayFromEnd() {
     const el = scrollContainerRef
@@ -242,6 +268,7 @@ export function ChatThreadMessageList(props: ChatThreadMessageListProps) {
                   virtualItem={virtualItem}
                   virtualizer={virtualizer}
                   listProps={props}
+                  retryWaitMs={retryWaitMs}
                 />
               )}
             </For>
@@ -265,7 +292,7 @@ export function ChatThreadMessageList(props: ChatThreadMessageListProps) {
       <p class="sr-only" role="status" aria-live="polite">
         {replyStatus()}
       </p>
-      <ErrorBanner props={props} />
+      <ErrorBanner props={props} retryWaitMs={retryWaitMs} />
     </div>
   )
 }
@@ -274,6 +301,7 @@ function VirtualChatMessage(props: {
   virtualItem: Accessor<VirtualItem>
   virtualizer: Virtualizer<HTMLDivElement, Element>
   listProps: ChatThreadMessageListProps
+  retryWaitMs: () => number
 }) {
   // Read from the live messages list so streaming updates stay reactive
   // even though virtual items themselves do not change identity.
@@ -356,6 +384,7 @@ function VirtualChatMessage(props: {
               isLoading={props.listProps.isLoading}
               failedUserMessage={props.listProps.failedUserMessage}
               onResendUserMessage={props.listProps.onResendUserMessage}
+              retryWaitMs={props.retryWaitMs}
             />
           </div>
         </article>
@@ -438,7 +467,10 @@ function UserResendButton(props: {
   isLoading: () => boolean
   failedUserMessage: () => UIMessage | null
   onResendUserMessage: (message: UIMessage, editedParts?: ContentPart[]) => void
+  retryWaitMs: () => number
 }) {
+  const failed = () => props.failedUserMessage()?.id === props.message.id
+  const waiting = () => failed() && props.retryWaitMs() > 0
   return (
     <Show
       when={
@@ -449,18 +481,18 @@ function UserResendButton(props: {
       <button
         type="button"
         class="text-muted-foreground hover:text-foreground inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-[11px] font-medium underline-offset-2 hover:underline disabled:pointer-events-none disabled:opacity-40"
-        disabled={props.isLoading()}
+        disabled={props.isLoading() || waiting()}
         aria-label={
-          props.failedUserMessage()?.id === props.message.id
-            ? 'Retry this failed message'
+          failed()
+            ? waiting()
+              ? retryButtonLabel(props.retryWaitMs())
+              : 'Retry this failed message'
             : 'Resend this message'
         }
         onClick={() => void props.onResendUserMessage(props.message)}
       >
         <RotateCw class="size-3 shrink-0" aria-hidden="true" />
-        {props.failedUserMessage()?.id === props.message.id
-          ? 'Retry'
-          : 'Resend'}
+        {failed() ? retryButtonLabel(props.retryWaitMs()) : 'Resend'}
       </button>
     </Show>
   )
@@ -696,7 +728,10 @@ function EditMessageForm(props: {
   )
 }
 
-function ErrorBanner(props: { props: ChatThreadMessageListProps }) {
+function ErrorBanner(props: {
+  props: ChatThreadMessageListProps
+  retryWaitMs: () => number
+}) {
   const btn =
     'border-destructive/30 hover:bg-destructive/10 rounded-lg border px-2.5 py-1 text-xs font-medium text-current disabled:pointer-events-none disabled:opacity-50'
   return (
@@ -736,12 +771,14 @@ function ErrorBanner(props: { props: ChatThreadMessageListProps }) {
                   <button
                     type="button"
                     class={btn}
-                    disabled={props.props.isLoading()}
+                    disabled={
+                      props.props.isLoading() || props.retryWaitMs() > 0
+                    }
                     onClick={() =>
                       void props.props.onResendUserMessage(message)
                     }
                   >
-                    Retry
+                    {retryButtonLabel(props.retryWaitMs())}
                   </button>
                 )}
               </Show>

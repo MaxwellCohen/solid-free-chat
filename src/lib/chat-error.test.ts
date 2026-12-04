@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { classifyChatError, formatRetryAfter } from './chat-error'
+import {
+  classifyChatError,
+  formatRetryAfter,
+  retryButtonLabel,
+  retryReadyAt,
+  retryRemainingMs,
+} from './chat-error'
 
 describe('classifyChatError', () => {
   it('detects auth errors by status property and message', () => {
@@ -84,6 +90,23 @@ describe('formatRetryAfter', () => {
   it('formats seconds and minutes', () => {
     expect(formatRetryAfter(5)).toBe('5s')
     expect(formatRetryAfter(61)).toBe('2m')
+  })
+})
+
+describe('retry cooldown', () => {
+  it('schedules a wait only when the server gave a positive delay', () => {
+    expect(retryReadyAt(1_000, undefined)).toBeNull()
+    expect(retryReadyAt(1_000, 0)).toBeNull()
+    expect(retryReadyAt(1_000, 12.2)).toBe(1_000 + 13_000)
+  })
+
+  it('counts down and labels the button', () => {
+    expect(retryRemainingMs(5_000, 8_000)).toBe(3_000)
+    expect(retryRemainingMs(9_000, 8_000)).toBe(0)
+    expect(retryRemainingMs(1, null)).toBe(0)
+    expect(retryButtonLabel(0)).toBe('Retry')
+    expect(retryButtonLabel(1500)).toBe('Retry in 2s')
+    expect(retryButtonLabel(61_000)).toBe('Retry in 2m')
   })
 })
 
