@@ -22,8 +22,7 @@ export function purgeTrash(
   now = Date.now(),
 ): TrashEntry[] {
   const kept = entries.filter(
-    (e) =>
-      Number.isFinite(e.deletedAt) && now - e.deletedAt <= TRASH_TTL_MS,
+    (e) => Number.isFinite(e.deletedAt) && now - e.deletedAt <= TRASH_TTL_MS,
   )
   if (kept.length <= MAX_TRASH_ENTRIES) return kept
   return kept
@@ -38,7 +37,9 @@ export function pushTrashEntry(
   entry: TrashEntry,
   now = Date.now(),
 ): TrashEntry[] {
-  const without = entries.filter((e) => e.conversation.id !== entry.conversation.id)
+  const without = entries.filter(
+    (e) => e.conversation.id !== entry.conversation.id,
+  )
   return purgeTrash([entry, ...without], now)
 }
 
@@ -73,7 +74,10 @@ function isTrashEntry(raw: unknown): raw is TrashEntry {
   return true
 }
 
-export function parseChatTrash(raw: string | null, now = Date.now()): TrashEntry[] {
+export function parseChatTrash(
+  raw: string | null,
+  now = Date.now(),
+): TrashEntry[] {
   if (!raw) return []
   try {
     const parsed: unknown = JSON.parse(raw)

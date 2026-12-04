@@ -42,9 +42,9 @@ describe('matchesShortcut / findMatchingShortcut', () => {
     const chord = { key: 'k', mod: true }
     expect(matchesShortcut(keyEvent('k', { metaKey: true }), chord)).toBe(true)
     expect(matchesShortcut(keyEvent('k', { ctrlKey: true }), chord)).toBe(false)
-    expect(
-      findMatchingShortcut(keyEvent('k', { metaKey: true }))?.id,
-    ).toBe('commandPalette')
+    expect(findMatchingShortcut(keyEvent('k', { metaKey: true }))?.id).toBe(
+      'commandPalette',
+    )
   })
 
   it('requires shift when the chord asks for it', () => {

@@ -1079,10 +1079,7 @@ export const chatActions = {
       const conversationOrder = s.conversationOrder.filter(
         (id) => id !== conversation.id,
       )
-      const idx = Math.min(
-        Math.max(0, orderIndex),
-        conversationOrder.length,
-      )
+      const idx = Math.min(Math.max(0, orderIndex), conversationOrder.length)
       conversationOrder.splice(idx, 0, conversation.id)
       return {
         ...s,

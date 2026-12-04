@@ -12,11 +12,7 @@ import {
 } from './chat-trash'
 import type { TrashEntry } from './chat-trash'
 
-function entry(
-  id: string,
-  deletedAt: number,
-  orderIndex = 0,
-): TrashEntry {
+function entry(id: string, deletedAt: number, orderIndex = 0): TrashEntry {
   return {
     deletedAt,
     orderIndex,
@@ -44,9 +40,9 @@ describe('purgeTrash', () => {
     const now = 1_000_000
     const fresh = entry('a', now - 1000)
     const old = entry('b', now - TRASH_TTL_MS - 1)
-    expect(purgeTrash([fresh, old], now).map((e) => e.conversation.id)).toEqual([
-      'a',
-    ])
+    expect(purgeTrash([fresh, old], now).map((e) => e.conversation.id)).toEqual(
+      ['a'],
+    )
 
     const many = Array.from({ length: MAX_TRASH_ENTRIES + 5 }, (_, i) =>
       entry(`c${i}`, now - i),

@@ -82,7 +82,10 @@ function TrashDialog(props: {
         <Show
           when={props.entries().length > 0}
           fallback={
-            <p class="text-muted-foreground py-8 text-center text-sm" role="status">
+            <p
+              class="text-muted-foreground py-8 text-center text-sm"
+              role="status"
+            >
               No deleted chats
             </p>
           }

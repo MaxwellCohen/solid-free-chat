@@ -128,11 +128,7 @@ describe('restoreConversation', () => {
     expect(chatStore.state.messagesByConversationId[second]).toEqual(messages)
     expect(chatStore.state.currentConversationId).toBe(second)
 
-    chatActions.restoreConversation(
-      { ...conversation, title: 'Nope' },
-      [],
-      0,
-    )
+    chatActions.restoreConversation({ ...conversation, title: 'Nope' }, [], 0)
     expect(chatStore.state.conversationsById[second].title).toBe(
       conversation.title,
     )
