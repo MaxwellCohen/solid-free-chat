@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import type { UIMessage } from '@tanstack/ai-client'
 import {
+  CONTINUE_PROMPT,
   FINAL_ANSWER_NUDGE,
+  deleteMessageById,
+  deleteMessageTurn,
   formatSpeedLine,
+  isLengthFinishReason,
   messageToPlainText,
   needsFinalAnswerNudge,
+  wasContinuePrompt,
   wasNudged,
   messagesBefore,
   partitionAttachableFiles,
@@ -113,6 +118,58 @@ describe('needsFinalAnswerNudge', () => {
     expect(
       wasNudged([nudge, msg('user', [{ type: 'text', content: 'ok' }])]),
     ).toBe(false)
+  })
+})
+
+describe('continue helpers', () => {
+  it('detects a length finish reason', () => {
+    expect(isLengthFinishReason('length')).toBe(true)
+    expect(isLengthFinishReason('stop')).toBe(false)
+    expect(isLengthFinishReason(undefined)).toBe(false)
+  })
+  it('detects the continue prompt as the latest user message', () => {
+    const cont = {
+      id: 'u',
+      role: 'user',
+      parts: [{ type: 'text', content: CONTINUE_PROMPT }],
+    } as UIMessage
+    expect(wasContinuePrompt([cont])).toBe(true)
+    expect(
+      wasContinuePrompt([
+        cont,
+        {
+          id: 'u2',
+          role: 'user',
+          parts: [{ type: 'text', content: 'ok' }],
+        } as UIMessage,
+      ]),
+    ).toBe(false)
+  })
+})
+
+describe('deleteMessageTurn', () => {
+  const msgs = [
+    { id: 'u1', role: 'user' },
+    { id: 'a1', role: 'assistant' },
+    { id: 'u2', role: 'user' },
+    { id: 'a2', role: 'assistant' },
+  ]
+  it('removes a user message and its immediate reply', () => {
+    expect(deleteMessageTurn(msgs, 'u1')?.map((m) => m.id)).toEqual([
+      'u2',
+      'a2',
+    ])
+  })
+  it('removes only an assistant message', () => {
+    expect(deleteMessageTurn(msgs, 'a1')?.map((m) => m.id)).toEqual([
+      'u1',
+      'u2',
+      'a2',
+    ])
+  })
+  it('returns null for unknown ids', () => {
+    expect(deleteMessageById(msgs, 'x')).toBeNull()
+    expect(deleteMessageTurn(msgs, 'x')).toBeNull()
   })
 })
 

@@ -183,6 +183,52 @@ export function withEditedText(
 export const FINAL_ANSWER_NUDGE =
   'Please give your final answer using the tool results.'
 
+/** Sent when the user asks a length-capped reply to keep going. */
+export const CONTINUE_PROMPT =
+  'Please continue from where you left off. Do not repeat what you already wrote.'
+
+export function isLengthFinishReason(reason: unknown): boolean {
+  return reason === 'length'
+}
+
+/** True when the latest user message is the continue prompt. */
+export function wasContinuePrompt(messages: UIMessage[]): boolean {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === 'user') {
+      return messageToPlainText(messages[i]).trim() === CONTINUE_PROMPT
+    }
+  }
+  return false
+}
+
+/** Drop the message with `id`; null when it is not in the list. */
+export function deleteMessageById<T extends { id: string }>(
+  messages: T[],
+  id: string,
+): T[] | null {
+  const idx = messages.findIndex((m) => m.id === id)
+  if (idx === -1) return null
+  return [...messages.slice(0, idx), ...messages.slice(idx + 1)]
+}
+
+/**
+ * When deleting a user turn, also drop the immediate assistant reply so the
+ * thread does not keep an answer to a question that is gone. Otherwise deletes
+ * only that message.
+ */
+export function deleteMessageTurn<T extends { id: string; role: string }>(
+  messages: T[],
+  id: string,
+): T[] | null {
+  const idx = messages.findIndex((m) => m.id === id)
+  if (idx === -1) return null
+  const end =
+    messages[idx].role === 'user' && messages[idx + 1]?.role === 'assistant'
+      ? idx + 2
+      : idx + 1
+  return [...messages.slice(0, idx), ...messages.slice(end)]
+}
+
 /** True when a finished run ended on tool activity with no answer text after it, and was not already nudged. */
 export function needsFinalAnswerNudge(messages: UIMessage[]): boolean {
   const last = messages[messages.length - 1] as UIMessage | undefined

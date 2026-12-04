@@ -26,6 +26,7 @@ import pencil from 'lucide/dist/esm/icons/pencil.mjs'
 import pin from 'lucide/dist/esm/icons/pin.mjs'
 import printer from 'lucide/dist/esm/icons/printer.mjs'
 import quote from 'lucide/dist/esm/icons/quote.mjs'
+import play from 'lucide/dist/esm/icons/play.mjs'
 import tag from 'lucide/dist/esm/icons/tag.mjs'
 import rotateCw from 'lucide/dist/esm/icons/rotate-cw.mjs'
 import slidersHorizontal from 'lucide/dist/esm/icons/sliders-horizontal.mjs'
@@ -93,6 +94,7 @@ export const PanelLeft = createIcon(panelLeft)
 export const PanelLeftClose = createIcon(panelLeftClose)
 export const Pencil = createIcon(pencil)
 export const Pin = createIcon(pin)
+export const Play = createIcon(play)
 export const Printer = createIcon(printer)
 export const Quote = createIcon(quote)
 export const Tag = createIcon(tag)

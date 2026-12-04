@@ -53,6 +53,7 @@ import { composeProjectContext, findProject } from '../../lib/chat-projects'
 import {
   attachElapsedToLastAssistantMessage,
   attachTokenUsageToLastAssistantMessage,
+  attachTruncatedToLastAssistantMessage,
   chatActions,
   chatStore,
   snapshotVariants,
@@ -92,9 +93,11 @@ import { appendQuoteToDraft, selectionToBlockquote } from '../../lib/quote'
 import { ChatThreadMessageList } from './ChatThreadMessageList'
 import type { PendingFile, PendingImage } from './chat-thread-utils'
 import {
+  CONTINUE_PROMPT,
   FINAL_ANSWER_NUDGE,
   MAX_IMAGE_BYTES,
   MAX_PDF_BYTES,
+  isLengthFinishReason,
   needsFinalAnswerNudge,
   wasNudged,
   formatTokenCount,
@@ -333,20 +336,19 @@ function ChatThreadSession(props: {
       if (chunk.type !== 'RUN_FINISHED') return
       const elapsedMs = runStartedAt ? Date.now() - runStartedAt : 0
       runStartedAt = 0
+      const truncated = isLengthFinishReason(chunk.finishReason)
       const u = chunk.usage
       if (!u) {
-        if (elapsedMs > 0) {
-          queueMicrotask(() => {
-            const msgs = chat.messages() as ChatUIMessage[]
-            if (!msgs.some((m) => m.role === 'assistant')) return
-            chat.setMessages(
-              attachElapsedToLastAssistantMessage(
-                msgs,
-                elapsedMs,
-              ) as UIMessage[],
-            )
-          })
-        }
+        queueMicrotask(() => {
+          const msgs = chat.messages() as ChatUIMessage[]
+          if (!msgs.some((m) => m.role === 'assistant')) return
+          let next = msgs
+          if (elapsedMs > 0) {
+            next = attachElapsedToLastAssistantMessage(next, elapsedMs)
+          }
+          next = attachTruncatedToLastAssistantMessage(next, truncated)
+          chat.setMessages(next as UIMessage[])
+        })
         return
       }
       const cost = computeUsageCost(u, props.modelPricing)
@@ -377,11 +379,11 @@ function ChatThreadSession(props: {
           }
         }
         if (!foundAssistant) return
-        const withUsage = attachTokenUsageToLastAssistantMessage(msgs, snap)
-        const next =
-          elapsedMs > 0
-            ? attachElapsedToLastAssistantMessage(withUsage, elapsedMs)
-            : withUsage
+        let next = attachTokenUsageToLastAssistantMessage(msgs, snap)
+        if (elapsedMs > 0) {
+          next = attachElapsedToLastAssistantMessage(next, elapsedMs)
+        }
+        next = attachTruncatedToLastAssistantMessage(next, truncated)
         chat.setMessages(next as UIMessage[])
       })
     },
@@ -820,6 +822,20 @@ function ChatThreadSession(props: {
     commitConversationMessages(next)
   }
 
+  async function continueTruncatedMessage(message: UIMessage) {
+    if (message.role !== 'assistant' || chat.isLoading()) return
+    const msgs = chat.messages() as ChatUIMessage[]
+    const target = message as ChatUIMessage
+    if (msgs[msgs.length - 1]?.id !== target.id) return
+    if (!target.truncated) return
+    chat.setMessages(
+      attachTruncatedToLastAssistantMessage(msgs, false) as UIMessage[],
+    )
+    const sendPromise = chat.sendMessage(CONTINUE_PROMPT)
+    scheduleCommitCurrentMessages()
+    await sendPromise
+  }
+
   function branchFromMessage(message: UIMessage) {
     const upTo = messagesBefore(
       chat.messages() as ChatUIMessage[],
@@ -1236,6 +1252,7 @@ function ChatThreadSession(props: {
         sessionTotalSuffix={sessionTotalSuffix}
         onResendUserMessage={resendUserMessage}
         onRegenerateMessage={regenerateAssistantMessage}
+        onContinueMessage={continueTruncatedMessage}
         onBranchMessage={branchFromMessage}
         onToggleBookmark={toggleBookmark}
         onSwitchVariant={switchVariant}

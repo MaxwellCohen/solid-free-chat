@@ -15,6 +15,7 @@ import {
   Copy,
   GitBranch,
   Pencil,
+  Play,
   RotateCw,
   Square,
   Star,
@@ -55,6 +56,7 @@ type ChatThreadMessageListProps = {
   sessionTotalSuffix: () => string
   onResendUserMessage: (message: UIMessage, editedParts?: ContentPart[]) => void
   onRegenerateMessage: (message: UIMessage) => void
+  onContinueMessage: (message: UIMessage) => void
   onBranchMessage: (message: UIMessage) => void
   onToggleBookmark: (message: UIMessage) => void
   onSwitchVariant: (message: UIMessage, index: number) => void
@@ -372,9 +374,14 @@ function VirtualChatMessage(props: {
             />
             <MessageActions
               message={msg()}
+              isLastAssistant={
+                props.virtualItem().index ===
+                props.listProps.lastAssistantMessageIndex()
+              }
               isLoading={props.listProps.isLoading}
               onEdit={() => setEditing(true)}
               onRegenerate={props.listProps.onRegenerateMessage}
+              onContinue={props.listProps.onContinueMessage}
               onBranch={props.listProps.onBranchMessage}
               onToggleBookmark={props.listProps.onToggleBookmark}
               onSwitchVariant={props.listProps.onSwitchVariant}
@@ -503,9 +510,11 @@ const ACTION_BUTTON_CLASS =
 
 function MessageActions(props: {
   message: ChatUIMessage
+  isLastAssistant: boolean
   isLoading: () => boolean
   onEdit: () => void
   onRegenerate: (message: UIMessage) => void
+  onContinue: (message: UIMessage) => void
   onBranch: (message: UIMessage) => void
   onToggleBookmark: (message: UIMessage) => void
   onSwitchVariant: (message: UIMessage, index: number) => void
@@ -651,6 +660,24 @@ function MessageActions(props: {
           >
             <RotateCw class="size-3 shrink-0" aria-hidden="true" />
             Regenerate
+          </button>
+        </Show>
+        <Show
+          when={
+            props.message.role === 'assistant' &&
+            props.message.truncated === true &&
+            props.isLastAssistant
+          }
+        >
+          <button
+            type="button"
+            class={ACTION_BUTTON_CLASS}
+            disabled={props.isLoading()}
+            aria-label="Continue this truncated response"
+            onClick={() => void props.onContinue(props.message)}
+          >
+            <Play class="size-3 shrink-0" aria-hidden="true" />
+            Continue
           </button>
         </Show>
         <button
