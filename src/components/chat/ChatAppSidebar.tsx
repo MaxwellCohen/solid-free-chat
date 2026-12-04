@@ -22,6 +22,7 @@ import {
 import type { ChatConversation, ChatProject } from '../../store/chat.hooks'
 import { NEW_CHAT_TITLE, chatActions } from '../../store/chat.store'
 import { formatCost } from '../../lib/usage-cost'
+import { formatRelativeTime } from '../../lib/relative-time'
 import {
   addTag,
   collectTags,
@@ -582,6 +583,16 @@ function ConversationListItem(props: {
           <span class="block truncate">
             {props.conversation.title || NEW_CHAT_TITLE}
           </span>
+          <span
+            class="text-muted-foreground mt-0.5 block text-[11px] tabular-nums"
+            title={new Date(props.conversation.updatedAt).toLocaleString()}
+          >
+            {formatRelativeTime(props.conversation.updatedAt)}
+            <Show when={(props.conversation.sessionTotalCost ?? 0) > 0}>
+              {' · '}
+              {formatCost(props.conversation.sessionTotalCost ?? 0)}
+            </Show>
+          </span>
           <Show when={(props.conversation.tags?.length ?? 0) > 0}>
             <span class="mt-0.5 flex flex-wrap gap-1" data-testid="row-tags">
               <For each={props.conversation.tags}>
@@ -591,11 +602,6 @@ function ConversationListItem(props: {
                   </span>
                 )}
               </For>
-            </span>
-          </Show>
-          <Show when={(props.conversation.sessionTotalCost ?? 0) > 0}>
-            <span class="text-muted-foreground block text-xs">
-              {formatCost(props.conversation.sessionTotalCost ?? 0)}
             </span>
           </Show>
         </button>
