@@ -24,7 +24,7 @@ import type {
 import { runAgent } from '../lib/harness/run-agent-lazy'
 import { loadAllModelOptions } from '../lib/model-options'
 import { loadStoredApiKey } from '../lib/openrouter-key-storage'
-import { getProvider } from '../lib/providers'
+import { FilterableModelSelect } from '../components/FilterableModelSelect'
 
 export const Route = createFileRoute('/gallery')({
   component: Gallery,
@@ -358,22 +358,16 @@ function Gallery() {
           }}
         />
         <div class="flex flex-wrap items-center gap-2">
-          <select
-            aria-label="Gallery model"
+          <FilterableModelSelect
+            label="Gallery model"
+            placeholder="Choose model…"
             class="border-input bg-background w-full min-w-0 rounded-lg border px-2 py-2 text-sm sm:w-auto sm:max-w-full"
-            value={model()}
-            disabled={running()}
-            onChange={(e) => setModel(e.currentTarget.value)}
-          >
-            <option value="">Choose model…</option>
-            <For each={options()}>
-              {(m) => (
-                <option value={encode(m.providerId ?? 'openrouter', m.id)}>
-                  {getProvider(m.providerId).name}: {m.name}
-                </option>
-              )}
-            </For>
-          </select>
+            wrapperClass="flex min-w-0 flex-1 items-center gap-1.5 sm:flex-none"
+            value={model}
+            disabled={running}
+            options={options}
+            onChange={setModel}
+          />
           <button
             type="button"
             class="bg-primary text-primary-foreground rounded-lg px-4 py-2 text-sm font-medium disabled:opacity-50"

@@ -28,7 +28,7 @@ import {
 import { runAgent } from '../lib/harness/run-agent-lazy'
 import { loadAllModelOptions } from '../lib/model-options'
 import { loadStoredApiKey } from '../lib/openrouter-key-storage'
-import { getProvider } from '../lib/providers'
+import { FilterableModelSelect } from '../components/FilterableModelSelect'
 
 export const Route = createFileRoute('/arena')({
   component: Arena,
@@ -243,26 +243,16 @@ function Arena() {
       <div class="mb-3 flex flex-wrap items-center gap-2">
         <For each={Array.from({ length: slotCount() }, (_, i) => i)}>
           {(i) => (
-            <select
-              aria-label={`Arena model ${i + 1}`}
+            <FilterableModelSelect
+              label={`Arena model ${i + 1}`}
+              placeholder={i < 2 ? 'Choose model…' : 'No third model'}
               class="border-input bg-background max-w-64 min-w-0 rounded-lg border px-2 py-1.5 text-sm"
-              value={picks()[i]}
-              onChange={(e) => {
-                const v = e.currentTarget.value
+              value={() => picks()[i]}
+              options={options}
+              onChange={(v) =>
                 setPicks((p) => p.map((x, j) => (j === i ? v : x)))
-              }}
-            >
-              <option value="">
-                {i < 2 ? 'Choose model…' : 'No third model'}
-              </option>
-              <For each={options()}>
-                {(m) => (
-                  <option value={encode(m.providerId ?? 'openrouter', m.id)}>
-                    {getProvider(m.providerId).name}: {m.name}
-                  </option>
-                )}
-              </For>
-            </select>
+              }
+            />
           )}
         </For>
       </div>

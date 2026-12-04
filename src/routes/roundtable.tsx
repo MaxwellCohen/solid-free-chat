@@ -15,7 +15,7 @@ import { loadAllModelOptions } from '../lib/model-options'
 import { loadStoredApiKey } from '../lib/openrouter-key-storage'
 import { BUILT_IN_PERSONAS, loadCustomPersonas } from '../lib/personas'
 import type { Persona } from '../lib/personas'
-import { getProvider } from '../lib/providers'
+import { FilterableModelSelect } from '../components/FilterableModelSelect'
 import {
   MODERATOR,
   ROUNDTABLE_DEFAULT_ROUNDS,
@@ -289,22 +289,15 @@ function Roundtable() {
           </div>
         </fieldset>
         <div class="flex flex-wrap items-center gap-2">
-          <select
-            aria-label="Roundtable model"
+          <FilterableModelSelect
+            label="Roundtable model"
+            placeholder="Choose model…"
             class="border-input bg-background max-w-full min-w-0 rounded-lg border px-2 py-1.5 text-sm"
-            value={model()}
-            disabled={running()}
-            onChange={(e) => setModel(e.currentTarget.value)}
-          >
-            <option value="">Choose model…</option>
-            <For each={options()}>
-              {(m) => (
-                <option value={encode(m.providerId ?? 'openrouter', m.id)}>
-                  {getProvider(m.providerId).name}: {m.name}
-                </option>
-              )}
-            </For>
-          </select>
+            value={model}
+            disabled={running}
+            options={options}
+            onChange={setModel}
+          />
           <label class="text-muted-foreground flex items-center gap-1.5 text-sm">
             Rounds
             <input
