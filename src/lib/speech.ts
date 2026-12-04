@@ -65,6 +65,56 @@ export function markdownToSpeechText(md: string): string {
     .trim()
 }
 
+/** Soft cap per utterance; Chrome often stalls on longer single utterances. */
+export const SPEECH_CHUNK_CHARS = 220
+
+/**
+ * Split spoken text into short chunks at sentence or word boundaries so
+ * Chrome's speechSynthesis can finish each piece instead of pausing forever.
+ */
+export function splitSpeechChunks(
+  text: string,
+  maxChars = SPEECH_CHUNK_CHARS,
+): string[] {
+  const cleaned = text.replace(/\s+/g, ' ').trim()
+  if (!cleaned) return []
+  if (cleaned.length <= maxChars) return [cleaned]
+  const sentences = cleaned.match(/[^.!?]+[.!?]+(?:\s+|$)|[^.!?]+$/g) ?? [
+    cleaned,
+  ]
+  const chunks: string[] = []
+  let buf = ''
+  const pushBuf = () => {
+    const t = buf.trim()
+    if (t) chunks.push(t)
+    buf = ''
+  }
+  const hardSplit = (s: string) => {
+    let rest = s
+    while (rest.length > maxChars) {
+      let cut = rest.lastIndexOf(' ', maxChars)
+      if (cut < Math.floor(maxChars / 2)) cut = maxChars
+      chunks.push(rest.slice(0, cut).trim())
+      rest = rest.slice(cut).trim()
+    }
+    return rest
+  }
+  for (const raw of sentences) {
+    const piece = raw.trim()
+    if (!piece) continue
+    const next = buf ? `${buf} ${piece}` : piece
+    if (next.length <= maxChars) {
+      buf = next
+      continue
+    }
+    pushBuf()
+    if (piece.length <= maxChars) buf = piece
+    else buf = hardSplit(piece)
+  }
+  pushBuf()
+  return chunks
+}
+
 export type Dictation = {
   start: (baseText: string) => void
   stop: () => void
@@ -130,8 +180,37 @@ export function createDictation(
 const [speakingId, setSpeakingId] = createSignal<string | null>(null)
 export { speakingId }
 
+let chromeKeepalive: ReturnType<typeof setInterval> | null = null
+let speakGeneration = 0
+
+function clearChromeKeepalive() {
+  if (chromeKeepalive != null) {
+    clearInterval(chromeKeepalive)
+    chromeKeepalive = null
+  }
+}
+
+/**
+ * Chrome freezes speechSynthesis after ~15s unless pause/resume is poked.
+ * Harmless on other browsers.
+ */
+function startChromeKeepalive() {
+  clearChromeKeepalive()
+  if (!isSpeechSynthesisSupported()) return
+  chromeKeepalive = setInterval(() => {
+    if (!speechSynthesis.speaking) {
+      clearChromeKeepalive()
+      return
+    }
+    speechSynthesis.pause()
+    speechSynthesis.resume()
+  }, 12_000)
+}
+
 export function stopSpeaking() {
+  speakGeneration += 1
   setSpeakingId(null)
+  clearChromeKeepalive()
   if (isSpeechSynthesisSupported()) speechSynthesis.cancel()
 }
 
@@ -139,17 +218,31 @@ export function stopSpeaking() {
 export function speak(id: string, markdown: string) {
   if (!isSpeechSynthesisSupported()) return
   speechSynthesis.cancel()
+  clearChromeKeepalive()
   const text = markdownToSpeechText(markdown)
-  if (!text) {
+  const chunks = splitSpeechChunks(text)
+  if (chunks.length === 0) {
     setSpeakingId(null)
     return
   }
-  const u = new SpeechSynthesisUtterance(text)
-  const done = () => {
-    if (speakingId() === id) setSpeakingId(null)
-  }
-  u.onend = done
-  u.onerror = done
+  const generation = ++speakGeneration
   setSpeakingId(id)
-  speechSynthesis.speak(u)
+  startChromeKeepalive()
+
+  const speakNext = (index: number) => {
+    if (generation !== speakGeneration) return
+    if (index >= chunks.length) {
+      if (speakingId() === id) setSpeakingId(null)
+      clearChromeKeepalive()
+      return
+    }
+    const u = new SpeechSynthesisUtterance(chunks[index])
+    u.onend = () => speakNext(index + 1)
+    u.onerror = () => {
+      if (speakingId() === id) setSpeakingId(null)
+      clearChromeKeepalive()
+    }
+    speechSynthesis.speak(u)
+  }
+  speakNext(0)
 }
