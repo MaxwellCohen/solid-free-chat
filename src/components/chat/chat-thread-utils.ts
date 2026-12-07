@@ -191,16 +191,6 @@ export function isLengthFinishReason(reason: unknown): boolean {
   return reason === 'length'
 }
 
-/** True when the latest user message is the continue prompt. */
-export function wasContinuePrompt(messages: UIMessage[]): boolean {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i].role === 'user') {
-      return messageToPlainText(messages[i]).trim() === CONTINUE_PROMPT
-    }
-  }
-  return false
-}
-
 /** True when this user bubble is the hidden Continue prompt. */
 export function isContinuePromptMessage(message: UIMessage): boolean {
   return (
@@ -209,32 +199,43 @@ export function isContinuePromptMessage(message: UIMessage): boolean {
   )
 }
 
-/** Drop the message with `id`; null when it is not in the list. */
-export function deleteMessageById<T extends { id: string }>(
-  messages: T[],
-  id: string,
-): T[] | null {
-  const idx = messages.findIndex((m) => m.id === id)
-  if (idx === -1) return null
-  return [...messages.slice(0, idx), ...messages.slice(idx + 1)]
+/** True when nothing but hidden Continue prompts follows `index`. */
+export function endsThread(messages: UIMessage[], index: number): boolean {
+  for (let i = index + 1; i < messages.length; i++) {
+    if (!isContinuePromptMessage(messages[i])) return false
+  }
+  return true
 }
 
 /**
- * When deleting a user turn, also drop the immediate assistant reply so the
- * thread does not keep an answer to a question that is gone. Otherwise deletes
- * only that message.
+ * Deletes one turn; null when `id` is not in the list.
+ * A user message goes with its reply, so the thread does not keep an answer
+ * to a question that is gone. Hidden Continue prompts never outlive the reply
+ * they belong to, since the user has no way to delete them.
  */
-export function deleteMessageTurn<T extends { id: string; role: string }>(
+export function deleteMessageTurn<T extends UIMessage>(
   messages: T[],
   id: string,
 ): T[] | null {
   const idx = messages.findIndex((m) => m.id === id)
   if (idx === -1) return null
-  const end =
-    messages[idx].role === 'user' && messages[idx + 1]?.role === 'assistant'
-      ? idx + 2
-      : idx + 1
-  return [...messages.slice(0, idx), ...messages.slice(end)]
+  const isPrompt = (i: number) =>
+    i >= 0 && i < messages.length && isContinuePromptMessage(messages[i])
+  let start = idx
+  let end = idx + 1
+  if (messages[idx].role === 'user') {
+    if (messages[end]?.role === 'assistant') end++
+    // A continued reply is one answer split across hidden prompts.
+    while (isPrompt(end)) {
+      end++
+      if (messages[end]?.role === 'assistant') end++
+    }
+  } else if (isPrompt(idx - 1)) {
+    start = idx - 1
+  } else if (isPrompt(end)) {
+    end++
+  }
+  return [...messages.slice(0, start), ...messages.slice(end)]
 }
 
 /** True when a finished run ended on tool activity with no answer text after it, and was not already nudged. */

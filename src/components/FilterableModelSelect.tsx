@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createSignal } from 'solid-js'
+import { For, Show, createMemo, createSignal, createUniqueId } from 'solid-js'
 import type { ChatModelOption } from '../lib/chat-models'
 import {
   MODEL_FILTER_MIN,
@@ -6,8 +6,6 @@ import {
   modelOptionValue,
 } from '../lib/model-filter'
 import { getProvider } from '../lib/providers'
-
-let selectSeq = 0
 
 function defaultFormat(model: ChatModelOption): string {
   return `${getProvider(model.providerId).name}: ${model.name}`
@@ -33,7 +31,8 @@ export function FilterableModelSelect(props: {
   caption?: string
   wrapperClass?: string
 }) {
-  const captionId = `model-caption-${++selectSeq}`
+  // Stable across server render and hydration, unlike a module counter.
+  const captionId = `model-caption-${createUniqueId()}`
   const [query, setQuery] = createSignal('')
   const format = (model: ChatModelOption) =>
     props.format ? props.format(model) : defaultFormat(model)
@@ -83,7 +82,12 @@ export function FilterableModelSelect(props: {
               </Show>
               <For each={filtered().items}>
                 {(model) => (
-                  <option value={modelOptionValue(model)}>
+                  <option
+                    value={modelOptionValue(model)}
+                    // The list usually arrives after `value` was applied to the
+                    // select, which would leave the first option showing.
+                    selected={modelOptionValue(model) === props.value()}
+                  >
                     {format(model)}
                   </option>
                 )}

@@ -251,7 +251,7 @@ export default function ChatApp() {
   const [snippets, setSnippets] = createSignal<Snippet[]>([])
   const [snippetsOpen, setSnippetsOpen] = createSignal(false)
   const [trashOpen, setTrashOpen] = createSignal(false)
-  const [trash, setTrash] = createSignal<TrashEntry[]>(loadChatTrash())
+  const [trash, setTrash] = createSignal<TrashEntry[]>([])
   const [deleteToast, setDeleteToast] = createSignal<{
     id: string
     title: string
@@ -468,6 +468,7 @@ export default function ChatApp() {
       /* ignore */
     }
     setSnippets(loadSnippets())
+    updateTrash((entries) => entries)
     const activeId = getProvider(loadActiveProviderId()).id
     setProviderId(activeId)
     setProviderIdDraft(activeId)
@@ -740,9 +741,25 @@ export default function ChatApp() {
     input.click()
   }
 
-  function persistTrash(next: TrashEntry[]) {
-    saveChatTrash(next)
-    setTrash(next)
+  let trashWrites: Promise<void> = Promise.resolve()
+  let trashSeq = 0
+
+  /**
+   * Applies `change` now, then to the stored trash. The stored copy is re-read
+   * first so a chat deleted in another tab is not overwritten.
+   */
+  function updateTrash(change: (entries: TrashEntry[]) => TrashEntry[]) {
+    const seq = ++trashSeq
+    setTrash(change(trash()))
+    trashWrites = trashWrites.then(async () => {
+      const next = change(await loadChatTrash())
+      if ((await saveChatTrash(next)) && seq === trashSeq) setTrash(next)
+    })
+  }
+
+  function openTrash() {
+    updateTrash((entries) => entries)
+    setTrashOpen(true)
   }
 
   function deleteConversationWithUndo(id: string) {
@@ -757,7 +774,7 @@ export default function ChatApp() {
       conversation,
       messages,
     }
-    persistTrash(pushTrashEntry(trash(), entry))
+    updateTrash((entries) => pushTrashEntry(entries, entry))
     actions.deleteConversation(id)
     setDeleteToast({
       id,
@@ -768,9 +785,9 @@ export default function ChatApp() {
   }
 
   function restoreFromTrash(id: string) {
-    const { next, entry } = takeTrashEntry(trash(), id)
+    const { entry } = takeTrashEntry(trash(), id)
     if (!entry) return
-    persistTrash(next)
+    updateTrash((entries) => takeTrashEntry(entries, id).next)
     actions.restoreConversation(
       entry.conversation,
       entry.messages,
@@ -784,8 +801,7 @@ export default function ChatApp() {
   }
 
   function discardFromTrash(id: string) {
-    const { next } = takeTrashEntry(trash(), id)
-    persistTrash(next)
+    updateTrash((entries) => takeTrashEntry(entries, id).next)
     if (deleteToast()?.id === id) {
       clearTimeout(deleteToastTimer)
       setDeleteToast(null)
@@ -1056,7 +1072,7 @@ export default function ChatApp() {
         id: 'recentlyDeleted',
         label: 'Recently deleted…',
         keywords: 'trash undo restore recover recycle bin',
-        run: () => setTrashOpen(true),
+        run: openTrash,
       },
       {
         id: 'openInsights',
@@ -1362,6 +1378,7 @@ export default function ChatApp() {
           onOpenSkillsLibrary={() => setSkillsLibraryOpen(true)}
           onExportChat={exportCurrentChat}
           onExportAll={() => void exportAllChats()}
+          onOpenTrash={openTrash}
           onPrintChat={printCurrentChat}
           onImportFile={importChatsFile}
         />

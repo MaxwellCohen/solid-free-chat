@@ -45,6 +45,15 @@ describe('splitSpeechChunks', () => {
     expect(chunks.every((c) => c.length <= 150)).toBe(true)
   })
 
+  it('never drops words around mid-word periods', () => {
+    const text =
+      'Version 2.0 is out and pi is 3.14 today. See file.ts for more! Done'
+    const chunks = splitSpeechChunks(text, 30)
+    expect(chunks.join(' ')).toBe(text)
+    expect(chunks.every((c) => c.length <= 30)).toBe(true)
+    expect(chunks[0]).toBe('Version 2.0 is out and pi is')
+  })
+
   it('hard-splits a long sentence without spaces past the cap', () => {
     const long = 'x'.repeat(500)
     const chunks = splitSpeechChunks(long, 100)

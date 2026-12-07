@@ -1075,22 +1075,26 @@ export const chatActions = {
     orderIndex = 0,
   ) {
     chatStore.setState((s) => {
-      if (conversation.id in s.conversationsById) return s
+      if (Object.hasOwn(s.conversationsById, conversation.id)) return s
       const conversationOrder = s.conversationOrder.filter(
         (id) => id !== conversation.id,
       )
       const idx = Math.min(Math.max(0, orderIndex), conversationOrder.length)
       conversationOrder.splice(idx, 0, conversation.id)
+      // The trash is read back from storage, and the chat's project may have
+      // been deleted since: validate both like any other stored chat.
+      const restored = { [conversation.id]: conversation }
+      dropDanglingProjectIds(restored, s.projects)
       return {
         ...s,
         conversationOrder,
         conversationsById: {
           ...s.conversationsById,
-          [conversation.id]: conversation,
+          ...restored,
         },
         messagesByConversationId: {
           ...s.messagesByConversationId,
-          [conversation.id]: messages,
+          [conversation.id]: normalizeMessages(messages),
         },
         currentConversationId: conversation.id,
       }

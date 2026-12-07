@@ -1,4 +1,5 @@
 import type { ChatConversation, ChatUIMessage } from '../store/chat.store'
+import { idbAvailable, idbGet, idbSet } from './idb-kv'
 
 export const CHAT_TRASH_KEY = 'solid-free-chat:trash'
 /** Keep soft-deleted chats for a week. */
@@ -68,8 +69,12 @@ function isTrashEntry(raw: unknown): raw is TrashEntry {
   }
   if (!o.conversation || typeof o.conversation !== 'object') return false
   const c = o.conversation as Record<string, unknown>
-  if (typeof c.id !== 'string' || !c.id) return false
+  if (typeof c.id !== 'string' || !c.id || c.id === '__proto__') return false
   if (typeof c.title !== 'string') return false
+  if (typeof c.updatedAt !== 'number' || !Number.isFinite(c.updatedAt)) {
+    return false
+  }
+  if (!Array.isArray(c.skillIds)) return false
   if (!Array.isArray(o.messages)) return false
   return true
 }
@@ -88,20 +93,47 @@ export function parseChatTrash(
   }
 }
 
-export function loadChatTrash(now = Date.now()): TrashEntry[] {
-  if (typeof localStorage === 'undefined') return []
+function readLocal(): string | null {
   try {
-    return parseChatTrash(localStorage.getItem(CHAT_TRASH_KEY), now)
+    return typeof localStorage === 'undefined'
+      ? null
+      : localStorage.getItem(CHAT_TRASH_KEY)
   } catch {
-    return []
+    return null
   }
 }
 
-export function saveChatTrash(entries: TrashEntry[]): void {
-  if (typeof localStorage === 'undefined') return
+/**
+ * Trash lives next to the chats in IndexedDB: deleted chats can hold images,
+ * which would not fit in localStorage. localStorage is only the fallback.
+ */
+export async function loadChatTrash(now = Date.now()): Promise<TrashEntry[]> {
+  if (idbAvailable()) {
+    try {
+      return parseChatTrash(await idbGet(CHAT_TRASH_KEY), now)
+    } catch {
+      /* fall through to localStorage */
+    }
+  }
+  return parseChatTrash(readLocal(), now)
+}
+
+/** Resolves false when nothing could be written (the trash is then in-memory only). */
+export async function saveChatTrash(entries: TrashEntry[]): Promise<boolean> {
+  const data = JSON.stringify(purgeTrash(entries))
+  if (idbAvailable()) {
+    try {
+      await idbSet(CHAT_TRASH_KEY, data)
+      return true
+    } catch {
+      /* fall through to localStorage */
+    }
+  }
   try {
-    localStorage.setItem(CHAT_TRASH_KEY, JSON.stringify(purgeTrash(entries)))
+    if (typeof localStorage === 'undefined') return false
+    localStorage.setItem(CHAT_TRASH_KEY, data)
+    return true
   } catch {
-    /* quota or private mode — undo still works in-memory for this session */
+    return false
   }
 }

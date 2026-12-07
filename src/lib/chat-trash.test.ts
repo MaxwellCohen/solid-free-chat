@@ -68,7 +68,7 @@ describe('pushTrashEntry / takeTrashEntry', () => {
 })
 
 describe('parse / load / save', () => {
-  it('ignores malformed rows and persists round-trips', () => {
+  it('ignores malformed rows and persists round-trips', async () => {
     expect(parseChatTrash(null)).toEqual([])
     expect(parseChatTrash('{')).toEqual([])
     expect(parseChatTrash(JSON.stringify([{ deletedAt: 1 }]))).toEqual([])
@@ -89,7 +89,33 @@ describe('parse / load / save', () => {
         store.delete(k)
       },
     })
-    saveChatTrash([e])
-    expect(loadChatTrash(now).map((x) => x.conversation.id)).toEqual(['z'])
+    expect(await saveChatTrash([e])).toBe(true)
+    expect((await loadChatTrash(now)).map((x) => x.conversation.id)).toEqual([
+      'z',
+    ])
+  })
+
+  it('rejects rows whose conversation could not be restored', () => {
+    const now = Date.now()
+    const good = entry('ok', now)
+    const rows = [
+      { ...good, conversation: { id: 'a', title: 'A' } },
+      { ...good, conversation: { ...good.conversation, id: '__proto__' } },
+      { ...good, messages: 'nope' },
+      good,
+    ]
+    expect(
+      parseChatTrash(JSON.stringify(rows), now).map((x) => x.conversation.id),
+    ).toEqual(['ok'])
+  })
+
+  it('reports a failed write instead of throwing', async () => {
+    vi.stubGlobal('localStorage', {
+      getItem: () => null,
+      setItem: () => {
+        throw new DOMException('full', 'QuotaExceededError')
+      },
+    })
+    expect(await saveChatTrash([entry('q', Date.now())])).toBe(false)
   })
 })

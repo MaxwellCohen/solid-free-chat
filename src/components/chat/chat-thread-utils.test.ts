@@ -4,13 +4,12 @@ import {
   CONTINUE_PROMPT,
   FINAL_ANSWER_NUDGE,
   isContinuePromptMessage,
-  deleteMessageById,
   deleteMessageTurn,
   formatSpeedLine,
   isLengthFinishReason,
   messageToPlainText,
   needsFinalAnswerNudge,
-  wasContinuePrompt,
+  endsThread,
   wasNudged,
   messagesBefore,
   partitionAttachableFiles,
@@ -134,18 +133,7 @@ describe('continue helpers', () => {
       role: 'user',
       parts: [{ type: 'text', content: CONTINUE_PROMPT }],
     } as UIMessage
-    expect(wasContinuePrompt([cont])).toBe(true)
     expect(isContinuePromptMessage(cont)).toBe(true)
-    expect(
-      wasContinuePrompt([
-        cont,
-        {
-          id: 'u2',
-          role: 'user',
-          parts: [{ type: 'text', content: 'ok' }],
-        } as UIMessage,
-      ]),
-    ).toBe(false)
     expect(
       isContinuePromptMessage({
         id: 'u2',
@@ -157,28 +145,75 @@ describe('continue helpers', () => {
 })
 
 describe('deleteMessageTurn', () => {
+  const m = (id: string, role: 'user' | 'assistant', text = id) =>
+    ({ id, role, parts: [{ type: 'text', content: text }] }) as UIMessage
+  const prompt = (id: string) => m(id, 'user', CONTINUE_PROMPT)
+  const ids = (list: UIMessage[] | null) => list?.map((x) => x.id)
   const msgs = [
-    { id: 'u1', role: 'user' },
-    { id: 'a1', role: 'assistant' },
-    { id: 'u2', role: 'user' },
-    { id: 'a2', role: 'assistant' },
+    m('u1', 'user'),
+    m('a1', 'assistant'),
+    m('u2', 'user'),
+    m('a2', 'assistant'),
   ]
   it('removes a user message and its immediate reply', () => {
-    expect(deleteMessageTurn(msgs, 'u1')?.map((m) => m.id)).toEqual([
-      'u2',
-      'a2',
-    ])
+    expect(ids(deleteMessageTurn(msgs, 'u1'))).toEqual(['u2', 'a2'])
   })
   it('removes only an assistant message', () => {
-    expect(deleteMessageTurn(msgs, 'a1')?.map((m) => m.id)).toEqual([
-      'u1',
-      'u2',
-      'a2',
-    ])
+    expect(ids(deleteMessageTurn(msgs, 'a1'))).toEqual(['u1', 'u2', 'a2'])
   })
   it('returns null for unknown ids', () => {
-    expect(deleteMessageById(msgs, 'x')).toBeNull()
     expect(deleteMessageTurn(msgs, 'x')).toBeNull()
+  })
+
+  const continued = [
+    m('u1', 'user'),
+    m('a1', 'assistant'),
+    prompt('p1'),
+    m('a2', 'assistant'),
+    prompt('p2'),
+    m('a3', 'assistant'),
+    m('u2', 'user'),
+  ]
+  it('removes every part of a continued reply with its question', () => {
+    expect(ids(deleteMessageTurn(continued, 'u1'))).toEqual(['u2'])
+  })
+  it('never leaves a hidden Continue prompt without its reply', () => {
+    expect(ids(deleteMessageTurn(continued, 'a1'))).toEqual([
+      'u1',
+      'a2',
+      'p2',
+      'a3',
+      'u2',
+    ])
+    expect(ids(deleteMessageTurn(continued, 'a2'))).toEqual([
+      'u1',
+      'a1',
+      'p2',
+      'a3',
+      'u2',
+    ])
+    expect(ids(deleteMessageTurn(continued, 'a3'))).toEqual([
+      'u1',
+      'a1',
+      'p1',
+      'a2',
+      'u2',
+    ])
+  })
+})
+
+describe('endsThread', () => {
+  it('ignores trailing hidden Continue prompts', () => {
+    const text = (id: string, role: 'user' | 'assistant', content: string) =>
+      ({ id, role, parts: [{ type: 'text', content }] }) as UIMessage
+    const list = [
+      text('u', 'user', 'hi'),
+      text('a', 'assistant', 'partial'),
+      text('p', 'user', CONTINUE_PROMPT),
+    ]
+    expect(endsThread(list, 1)).toBe(true)
+    expect(endsThread(list, 0)).toBe(false)
+    expect(endsThread(list, 2)).toBe(true)
   })
 })
 

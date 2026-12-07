@@ -79,9 +79,18 @@ export function splitSpeechChunks(
   const cleaned = text.replace(/\s+/g, ' ').trim()
   if (!cleaned) return []
   if (cleaned.length <= maxChars) return [cleaned]
-  const sentences = cleaned.match(/[^.!?]+[.!?]+(?:\s+|$)|[^.!?]+$/g) ?? [
-    cleaned,
-  ]
+  // A sentence ends at a word that ends in punctuation. Splitting on words
+  // keeps "2.0" and "file.ts" whole and can never drop text.
+  const sentences: string[] = []
+  let sentence = ''
+  for (const word of cleaned.split(' ')) {
+    sentence = sentence ? `${sentence} ${word}` : word
+    if (/[.!?]["')\]]*$/.test(word)) {
+      sentences.push(sentence)
+      sentence = ''
+    }
+  }
+  if (sentence) sentences.push(sentence)
   const chunks: string[] = []
   let buf = ''
   const pushBuf = () => {
@@ -180,37 +189,15 @@ export function createDictation(
 const [speakingId, setSpeakingId] = createSignal<string | null>(null)
 export { speakingId }
 
-let chromeKeepalive: ReturnType<typeof setInterval> | null = null
 let speakGeneration = 0
-
-function clearChromeKeepalive() {
-  if (chromeKeepalive != null) {
-    clearInterval(chromeKeepalive)
-    chromeKeepalive = null
-  }
-}
-
-/**
- * Chrome freezes speechSynthesis after ~15s unless pause/resume is poked.
- * Harmless on other browsers.
- */
-function startChromeKeepalive() {
-  clearChromeKeepalive()
-  if (!isSpeechSynthesisSupported()) return
-  chromeKeepalive = setInterval(() => {
-    if (!speechSynthesis.speaking) {
-      clearChromeKeepalive()
-      return
-    }
-    speechSynthesis.pause()
-    speechSynthesis.resume()
-  }, 12_000)
-}
+// Chrome can garbage-collect a queued utterance and then never fires `onend`,
+// which would stall the chunk chain; holding a reference prevents that.
+const liveUtterances = new Set<SpeechSynthesisUtterance>()
 
 export function stopSpeaking() {
   speakGeneration += 1
+  liveUtterances.clear()
   setSpeakingId(null)
-  clearChromeKeepalive()
   if (isSpeechSynthesisSupported()) speechSynthesis.cancel()
 }
 
@@ -219,7 +206,6 @@ export function speak(id: string, markdown: string) {
   if (!isSpeechSynthesisSupported()) return
   // Bump first so cancel()'s interrupted onerror from the previous run is ignored.
   const generation = ++speakGeneration
-  clearChromeKeepalive()
   speechSynthesis.cancel()
   const text = markdownToSpeechText(markdown)
   const chunks = splitSpeechChunks(text)
@@ -228,16 +214,16 @@ export function speak(id: string, markdown: string) {
     return
   }
   setSpeakingId(id)
-  startChromeKeepalive()
 
   const speakNext = (index: number) => {
     if (generation !== speakGeneration) return
     if (index >= chunks.length) {
       if (speakingId() === id) setSpeakingId(null)
-      clearChromeKeepalive()
       return
     }
     const u = new SpeechSynthesisUtterance(chunks[index])
+    liveUtterances.clear()
+    liveUtterances.add(u)
     u.onend = () => {
       if (generation !== speakGeneration) return
       speakNext(index + 1)
@@ -245,7 +231,6 @@ export function speak(id: string, markdown: string) {
     u.onerror = () => {
       if (generation !== speakGeneration) return
       if (speakingId() === id) setSpeakingId(null)
-      clearChromeKeepalive()
     }
     speechSynthesis.speak(u)
   }

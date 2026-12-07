@@ -20,17 +20,3 @@ export function queuePreview(input: QueuePreviewInput): string {
   if (clipped) return clipped
   return extras.join(', ')
 }
-
-/**
- * Send a queued message only after a run finishes cleanly.
- * A tool-only reply that still needs a nudge should finish that first;
- * a failed run stays queued so the user can retry the failure.
- */
-export function shouldFlushQueue(input: {
-  finished: boolean
-  hasError: boolean
-  willNudge: boolean
-  hasQueue: boolean
-}): boolean {
-  return input.finished && !input.hasError && !input.willNudge && input.hasQueue
-}

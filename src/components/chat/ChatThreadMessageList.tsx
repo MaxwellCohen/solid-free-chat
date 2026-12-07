@@ -32,6 +32,7 @@ import type { ChatUIMessage } from '../../store/chat.store'
 import {
   formatReplyTokenLine,
   formatSpeedLine,
+  endsThread,
   isContinuePromptMessage,
   messageToPlainText,
   userMessageToResendParts,
@@ -59,6 +60,8 @@ type ChatThreadMessageListProps = {
   onResendUserMessage: (message: UIMessage, editedParts?: ContentPart[]) => void
   onRegenerateMessage: (message: UIMessage) => void
   onContinueMessage: (message: UIMessage) => void
+  /** Identifies the selected model; a change lifts a rate-limit wait. */
+  modelKey?: () => string
   onDeleteMessage: (message: UIMessage) => void
   onBranchMessage: (message: UIMessage) => void
   onToggleBookmark: (message: UIMessage) => void
@@ -122,8 +125,19 @@ export function ChatThreadMessageList(props: ChatThreadMessageListProps) {
       setRetryAt(at)
       setRetryNow(Date.now())
       if (at == null) return
-      const id = setInterval(() => setRetryNow(Date.now()), 1000)
+      const id = setInterval(() => {
+        setRetryNow(Date.now())
+        if (Date.now() >= at) clearInterval(id)
+      }, 1000)
       return () => clearInterval(id)
+    },
+  )
+  // The wait belongs to the model that was rate limited; switching models is
+  // the usual way out, so it must not stay locked.
+  createEffect(
+    () => props.modelKey?.(),
+    (key, prev) => {
+      if (prev !== undefined && key !== prev) setRetryAt(null)
     },
   )
   const retryWaitMs = () => retryRemainingMs(retryNow(), retryAt())
@@ -393,10 +407,10 @@ function VirtualChatMessage(props: {
             <Show when={!isContinuePromptMessage(msg())}>
               <MessageActions
                 message={msg()}
-                isLastMessage={
-                  props.virtualItem().index ===
-                  props.listProps.messages().length - 1
-                }
+                isLastMessage={endsThread(
+                  props.listProps.messages(),
+                  props.virtualItem().index,
+                )}
                 isLastAssistant={
                   props.virtualItem().index ===
                   props.listProps.lastAssistantMessageIndex()
@@ -519,16 +533,12 @@ function UserResendButton(props: {
             ? waiting()
               ? retryButtonLabel(props.retryWaitMs())
               : 'Retry this failed message'
-            : waiting()
-              ? retryButtonLabel(props.retryWaitMs())
-              : 'Resend this message'
+            : 'Resend this message'
         }
         onClick={() => void props.onResendUserMessage(props.message)}
       >
         <RotateCw class="size-3 shrink-0" aria-hidden="true" />
-        {failed() || waiting()
-          ? retryButtonLabel(props.retryWaitMs())
-          : 'Resend'}
+        {failed() ? retryButtonLabel(props.retryWaitMs()) : 'Resend'}
       </button>
     </Show>
   )

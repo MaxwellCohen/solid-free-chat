@@ -1,5 +1,5 @@
 import { classifyChatError } from '../../lib/chat-error'
-import { queuePreview, shouldFlushQueue } from '../../lib/message-queue'
+import { queuePreview } from '../../lib/message-queue'
 import {
   createEffect,
   createMemo,
@@ -98,6 +98,7 @@ import {
   MAX_IMAGE_BYTES,
   MAX_PDF_BYTES,
   deleteMessageTurn,
+  endsThread,
   isLengthFinishReason,
   needsFinalAnswerNudge,
   wasNudged,
@@ -598,16 +599,9 @@ function ChatThreadSession(props: {
         return
       }
       void generateSmartTitle()
-      if (
-        shouldFlushQueue({
-          finished: true,
-          hasError: false,
-          willNudge: false,
-          hasQueue: queued() !== null,
-        })
-      ) {
-        if (flushQueued()) return
-      }
+      // Reached only after a clean finish: a failed run keeps the message
+      // queued, and a nudge has to finish first.
+      if (flushQueued()) return
       if (chatSettings()?.followUps) void fetchFollowUps()
     },
   )
@@ -827,24 +821,26 @@ function ChatThreadSession(props: {
     if (message.role !== 'assistant' || chat.isLoading()) return
     const msgs = chat.messages() as ChatUIMessage[]
     const target = message as ChatUIMessage
-    if (msgs[msgs.length - 1]?.id !== target.id) return
-    if (!target.truncated) return
-    // Keep `truncated` until a later reply replaces this as last assistant, so
-    // a failed Continue still offers the button again after the prompt is removed.
+    const idx = msgs.findIndex((m) => m.id === target.id)
+    if (idx === -1 || !endsThread(msgs, idx) || !target.truncated) return
+    // A failed Continue leaves its hidden prompt behind; replace it instead of
+    // stacking another. `truncated` stays until a later reply takes over.
+    if (idx < msgs.length - 1) chat.setMessages(msgs.slice(0, idx + 1))
     const sendPromise = chat.sendMessage(CONTINUE_PROMPT)
     scheduleCommitCurrentMessages()
     await sendPromise
   }
 
   function deleteMessage(message: UIMessage) {
-    if (chat.isLoading()) return
+    // Compacting replaces the list when it finishes, which would undo this.
+    if (chat.isLoading() || compacting()) return
     const msgs = chat.messages() as ChatUIMessage[]
     const next = deleteMessageTurn(msgs, message.id)
     if (!next) return
     const removed = msgs.length - next.length
     if (
       !window.confirm(
-        removed > 1
+        message.role === 'user' && removed > 1
           ? 'Delete this message and its reply from the chat?'
           : 'Delete this message from the chat?',
       )
@@ -1283,6 +1279,7 @@ function ChatThreadSession(props: {
         onOpenPersonas={props.onOpenPersonas}
         needsSignIn={!props.openRouterApiKey.trim()}
         providerName={getProvider(props.providerId).name}
+        modelKey={() => `${props.providerId}\n${selectedModel()}`}
         onPickStarter={(prompt) => setDraft(prompt)}
         focusedMessageId={focusedMessageId}
       />

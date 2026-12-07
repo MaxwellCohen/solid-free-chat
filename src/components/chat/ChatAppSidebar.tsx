@@ -64,6 +64,7 @@ type ChatAppSidebarProps = {
   onOpenSkillsLibrary: () => void
   onExportChat: (format: 'md' | 'json') => void
   onExportAll: () => void
+  onOpenTrash: () => void
   onPrintChat: () => void
   onImportFile: (file: File) => Promise<string>
 }
@@ -923,6 +924,9 @@ function ExportImportMenu(props: { props: ChatAppSidebarProps }) {
         <button type="button" class={item} onClick={() => fileInput?.click()}>
           <Upload class="mr-1 inline size-3" aria-hidden="true" />
           Import chats…
+        </button>
+        <button type="button" class={item} onClick={props.props.onOpenTrash}>
+          Recently deleted…
         </button>
         <input
           ref={fileInput}
