@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { seedChats } from './helpers'
 
 test.use({ viewport: { width: 390, height: 844 } })
 
@@ -25,6 +26,22 @@ const noHScroll = (page: import('@playwright/test').Page) =>
 test('mobile menu reaches every link, closes on navigate/Esc/outside', async ({
   page,
 }) => {
+  // Seed a key so visiting Chat does not open the API-key modal over the header.
+  await page.addInitScript(
+    (state) => {
+      if (window !== window.top) return
+      if (sessionStorage.getItem('e2e-seeded')) return
+      sessionStorage.setItem('e2e-seeded', '1')
+      sessionStorage.setItem(
+        'solid-free-chat-openrouter-api-key',
+        'sk-or-e2e-fake',
+      )
+      localStorage.setItem('tour-seen-v1', '1')
+      localStorage.setItem('solid-free-chat:v2', JSON.stringify(state))
+    },
+    seedChats([{ id: 'c1', title: 'Nav' }]),
+  )
+
   await page.goto('/about')
   const menu = page.getByRole('button', { name: 'Menu' })
   await expect(menu).toBeVisible({ timeout: 20_000 })

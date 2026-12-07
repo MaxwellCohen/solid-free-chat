@@ -183,6 +183,61 @@ export function withEditedText(
 export const FINAL_ANSWER_NUDGE =
   'Please give your final answer using the tool results.'
 
+/** Sent when the user asks a length-capped reply to keep going. */
+export const CONTINUE_PROMPT =
+  'Please continue from where you left off. Do not repeat what you already wrote.'
+
+export function isLengthFinishReason(reason: unknown): boolean {
+  return reason === 'length'
+}
+
+/** True when this user bubble is the hidden Continue prompt. */
+export function isContinuePromptMessage(message: UIMessage): boolean {
+  return (
+    message.role === 'user' &&
+    messageToPlainText(message).trim() === CONTINUE_PROMPT
+  )
+}
+
+/** True when nothing but hidden Continue prompts follows `index`. */
+export function endsThread(messages: UIMessage[], index: number): boolean {
+  for (let i = index + 1; i < messages.length; i++) {
+    if (!isContinuePromptMessage(messages[i])) return false
+  }
+  return true
+}
+
+/**
+ * Deletes one turn; null when `id` is not in the list.
+ * A user message goes with its reply, so the thread does not keep an answer
+ * to a question that is gone. Hidden Continue prompts never outlive the reply
+ * they belong to, since the user has no way to delete them.
+ */
+export function deleteMessageTurn<T extends UIMessage>(
+  messages: T[],
+  id: string,
+): T[] | null {
+  const idx = messages.findIndex((m) => m.id === id)
+  if (idx === -1) return null
+  const isPrompt = (i: number) =>
+    i >= 0 && i < messages.length && isContinuePromptMessage(messages[i])
+  let start = idx
+  let end = idx + 1
+  if (messages[idx].role === 'user') {
+    if (messages[end]?.role === 'assistant') end++
+    // A continued reply is one answer split across hidden prompts.
+    while (isPrompt(end)) {
+      end++
+      if (messages[end]?.role === 'assistant') end++
+    }
+  } else if (isPrompt(idx - 1)) {
+    start = idx - 1
+  } else if (isPrompt(end)) {
+    end++
+  }
+  return [...messages.slice(0, start), ...messages.slice(end)]
+}
+
 /** True when a finished run ended on tool activity with no answer text after it, and was not already nudged. */
 export function needsFinalAnswerNudge(messages: UIMessage[]): boolean {
   const last = messages[messages.length - 1] as UIMessage | undefined

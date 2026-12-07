@@ -77,6 +77,33 @@ export function formatRetryAfter(seconds: number): string {
   return `${minutes}m`
 }
 
+/** When Retry may be clicked again; null when the server gave no wait. */
+export function retryReadyAt(
+  now: number,
+  retryAfterSeconds: number | undefined,
+): number | null {
+  if (
+    retryAfterSeconds == null ||
+    !Number.isFinite(retryAfterSeconds) ||
+    retryAfterSeconds <= 0
+  ) {
+    return null
+  }
+  return now + Math.ceil(retryAfterSeconds) * 1000
+}
+
+export function retryRemainingMs(now: number, readyAt: number | null): number {
+  if (readyAt == null) return 0
+  return Math.max(0, readyAt - now)
+}
+
+/** Button label while a rate-limit window is still open. */
+export function retryButtonLabel(remainingMs: number): string {
+  if (remainingMs <= 0) return 'Retry'
+  const seconds = Math.max(1, Math.ceil(remainingMs / 1000))
+  return `Retry in ${formatRetryAfter(seconds)}`
+}
+
 /**
  * Maps an error from the chat stream to a user-facing state. `hasPartialResponse`
  * means an assistant reply had already started streaming when it failed.

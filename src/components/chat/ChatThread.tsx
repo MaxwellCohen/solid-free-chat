@@ -1,4 +1,5 @@
 import { classifyChatError } from '../../lib/chat-error'
+import { queuePreview } from '../../lib/message-queue'
 import {
   createEffect,
   createMemo,
@@ -17,6 +18,7 @@ import {
 } from '../../lib/background-keepalive'
 import { useChat } from '../../lib/use-chat'
 import { clearDraft, loadDraft, saveDraft } from '../../lib/chat-drafts'
+import type { ChatDraft } from '../../lib/chat-drafts'
 import type { ContentPart, StreamChunk } from '@tanstack/ai'
 import { getProvider } from '../../lib/providers'
 import { runAgent } from '../../lib/harness/run-agent-lazy'
@@ -51,6 +53,7 @@ import { composeProjectContext, findProject } from '../../lib/chat-projects'
 import {
   attachElapsedToLastAssistantMessage,
   attachTokenUsageToLastAssistantMessage,
+  attachTruncatedToLastAssistantMessage,
   chatActions,
   chatStore,
   snapshotVariants,
@@ -90,9 +93,13 @@ import { appendQuoteToDraft, selectionToBlockquote } from '../../lib/quote'
 import { ChatThreadMessageList } from './ChatThreadMessageList'
 import type { PendingFile, PendingImage } from './chat-thread-utils'
 import {
+  CONTINUE_PROMPT,
   FINAL_ANSWER_NUDGE,
   MAX_IMAGE_BYTES,
   MAX_PDF_BYTES,
+  deleteMessageTurn,
+  endsThread,
+  isLengthFinishReason,
   needsFinalAnswerNudge,
   wasNudged,
   formatTokenCount,
@@ -191,9 +198,30 @@ function ChatThreadSession(props: {
   const [pendingFiles, setPendingFiles] = createSignal<PendingFile[]>(
     saved.files,
   )
-  // Keep the unsent draft per conversation (previews are revoked on send/remove only).
+  const [queued, setQueued] = createSignal<{
+    text: string
+    images: PendingImage[]
+    files: PendingFile[]
+  } | null>(null)
+  // Keep the unsent draft per conversation. A queued send is stored too, so
+  // leaving the chat puts it back in the composer instead of dropping it.
   createEffect(
-    () => ({ text: draft(), images: pendingImages(), files: pendingFiles() }),
+    (): ChatDraft<PendingImage, PendingFile> => {
+      const q = queued()
+      if (!q) {
+        return {
+          text: draft(),
+          images: pendingImages(),
+          files: pendingFiles(),
+        }
+      }
+      const extra = draft().trim()
+      return {
+        text: extra ? `${q.text}\n\n${draft()}` : q.text,
+        images: [...q.images, ...pendingImages()],
+        files: [...q.files, ...pendingFiles()],
+      }
+    },
     (d) => saveDraft(conversationId, d),
   )
   const dictation = createDictation((text) => setDraft(text))
@@ -310,20 +338,19 @@ function ChatThreadSession(props: {
       if (chunk.type !== 'RUN_FINISHED') return
       const elapsedMs = runStartedAt ? Date.now() - runStartedAt : 0
       runStartedAt = 0
+      const truncated = isLengthFinishReason(chunk.finishReason)
       const u = chunk.usage
       if (!u) {
-        if (elapsedMs > 0) {
-          queueMicrotask(() => {
-            const msgs = chat.messages() as ChatUIMessage[]
-            if (!msgs.some((m) => m.role === 'assistant')) return
-            chat.setMessages(
-              attachElapsedToLastAssistantMessage(
-                msgs,
-                elapsedMs,
-              ) as UIMessage[],
-            )
-          })
-        }
+        queueMicrotask(() => {
+          const msgs = chat.messages() as ChatUIMessage[]
+          if (!msgs.some((m) => m.role === 'assistant')) return
+          let next = msgs
+          if (elapsedMs > 0) {
+            next = attachElapsedToLastAssistantMessage(next, elapsedMs)
+          }
+          next = attachTruncatedToLastAssistantMessage(next, truncated)
+          chat.setMessages(next as UIMessage[])
+        })
         return
       }
       const cost = computeUsageCost(u, props.modelPricing)
@@ -354,11 +381,11 @@ function ChatThreadSession(props: {
           }
         }
         if (!foundAssistant) return
-        const withUsage = attachTokenUsageToLastAssistantMessage(msgs, snap)
-        const next =
-          elapsedMs > 0
-            ? attachElapsedToLastAssistantMessage(withUsage, elapsedMs)
-            : withUsage
+        let next = attachTokenUsageToLastAssistantMessage(msgs, snap)
+        if (elapsedMs > 0) {
+          next = attachElapsedToLastAssistantMessage(next, elapsedMs)
+        }
+        next = attachTruncatedToLastAssistantMessage(next, truncated)
         chat.setMessages(next as UIMessage[])
       })
     },
@@ -559,25 +586,23 @@ function ChatThreadSession(props: {
         cancelFollowUps()
         return
       }
-      if (prevLoading === true && !chat.error()) {
-        const msgs = chat.messages()
-        const lastId = msgs[msgs.length - 1]?.id
-        // The loading effect can fire twice for one finished run before the
-        // nudge lands in the list; nudge each run's last message only once.
-        if (
-          needsFinalAnswerNudge(msgs) &&
-          !wasNudged(msgs) &&
-          lastId !== nudgedFor
-        ) {
-          nudgedFor = lastId
-          void chat.sendMessage(FINAL_ANSWER_NUDGE)
-          return
-        }
+      if (prevLoading !== true || chat.error()) return
+      const msgs = chat.messages()
+      const lastId = msgs[msgs.length - 1]?.id
+      // The loading effect can fire twice for one finished run before the
+      // nudge lands in the list; nudge each run's last message only once.
+      const willNudge =
+        needsFinalAnswerNudge(msgs) && !wasNudged(msgs) && lastId !== nudgedFor
+      if (willNudge) {
+        nudgedFor = lastId
+        void chat.sendMessage(FINAL_ANSWER_NUDGE)
+        return
       }
-      if (prevLoading === true && !chat.error()) void generateSmartTitle()
-      if (prevLoading === true && !chat.error() && chatSettings()?.followUps) {
-        void fetchFollowUps()
-      }
+      void generateSmartTitle()
+      // Reached only after a clean finish: a failed run keeps the message
+      // queued, and a nudge has to finish first.
+      if (flushQueued()) return
+      if (chatSettings()?.followUps) void fetchFollowUps()
     },
   )
 
@@ -792,6 +817,41 @@ function ChatThreadSession(props: {
     commitConversationMessages(next)
   }
 
+  async function continueTruncatedMessage(message: UIMessage) {
+    if (message.role !== 'assistant' || chat.isLoading()) return
+    const msgs = chat.messages() as ChatUIMessage[]
+    const target = message as ChatUIMessage
+    const idx = msgs.findIndex((m) => m.id === target.id)
+    if (idx === -1 || !endsThread(msgs, idx) || !target.truncated) return
+    // A failed Continue leaves its hidden prompt behind; replace it instead of
+    // stacking another. `truncated` stays until a later reply takes over.
+    if (idx < msgs.length - 1) chat.setMessages(msgs.slice(0, idx + 1))
+    const sendPromise = chat.sendMessage(CONTINUE_PROMPT)
+    scheduleCommitCurrentMessages()
+    await sendPromise
+  }
+
+  function deleteMessage(message: UIMessage) {
+    // Compacting replaces the list when it finishes, which would undo this.
+    if (chat.isLoading() || compacting()) return
+    const msgs = chat.messages() as ChatUIMessage[]
+    const next = deleteMessageTurn(msgs, message.id)
+    if (!next) return
+    const removed = msgs.length - next.length
+    if (
+      !window.confirm(
+        message.role === 'user' && removed > 1
+          ? 'Delete this message and its reply from the chat?'
+          : 'Delete this message from the chat?',
+      )
+    ) {
+      return
+    }
+    chat.setMessages(next as UIMessage[])
+    commitConversationMessages(next)
+    if (focusedMessageId() === message.id) setFocusedMessageId(null)
+  }
+
   function branchFromMessage(message: UIMessage) {
     const upTo = messagesBefore(
       chat.messages() as ChatUIMessage[],
@@ -957,12 +1017,85 @@ function ChatThreadSession(props: {
   }
 
   function canSend() {
-    if (chat.isLoading()) return false
+    if (queued()) return false
     const t = draft().trim()
     if (t) return true
     if (pendingImages().length > 0) return true
     if (pendingFiles().length > 0) return true
     return false
+  }
+
+  function partsFrom(
+    text: string,
+    imgs: PendingImage[],
+    docs: PendingFile[],
+  ): ContentPart[] {
+    const parts: ContentPart[] = []
+    if (text) parts.push({ type: 'text', content: text })
+    for (const img of imgs) {
+      parts.push({
+        type: 'image',
+        source: { type: 'data', value: img.base64, mimeType: img.mimeType },
+      })
+    }
+    for (const doc of docs) {
+      parts.push({
+        type: 'document',
+        source: { type: 'data', value: doc.base64, mimeType: doc.mimeType },
+        metadata: { filename: doc.name },
+      })
+    }
+    return parts
+  }
+
+  function clearAttachNotice() {
+    if (imageAttachNoticeTimer != null) {
+      clearTimeout(imageAttachNoticeTimer)
+      imageAttachNoticeTimer = null
+    }
+    setImageAttachNotice(null)
+  }
+
+  /** Hold the composer contents until the in-flight reply finishes. */
+  function enqueueCurrent() {
+    const prev = queued()
+    if (prev) {
+      for (const img of prev.images) URL.revokeObjectURL(img.previewUrl)
+    }
+    stopDictation()
+    setQueued({
+      text: draft().trim(),
+      images: pendingImages(),
+      files: pendingFiles(),
+    })
+    setDraft('')
+    setPendingImages([])
+    setPendingFiles([])
+    clearAttachNotice()
+  }
+
+  function cancelQueued() {
+    const q = queued()
+    if (!q) return
+    setQueued(null)
+    setDraft((d) => (d.trim() ? `${q.text}\n\n${d}` : q.text))
+    setPendingImages((imgs) => [...q.images, ...imgs])
+    setPendingFiles((files) => [...q.files, ...files])
+  }
+
+  function flushQueued(): boolean {
+    const q = queued()
+    if (!q) return false
+    const parts = partsFrom(q.text, q.images, q.files)
+    setQueued(null)
+    if (parts.length === 0) return false
+    for (const img of q.images) URL.revokeObjectURL(img.previewUrl)
+    const sendPromise = chat.sendMessage({
+      content: parts,
+    } as unknown as Parameters<typeof chat.sendMessage>[0])
+    scheduleCommitCurrentMessages()
+    void sendPromise
+    return true
   }
 
   /** Runs a picked/typed slash command; returns true when it was handled. */
@@ -1007,35 +1140,16 @@ function ChatThreadSession(props: {
     if (!canSend()) return
     const slash = parseSlash(draft())
     if (slash && runSlash(slash.command, slash.arg)) return
+    if (chat.isLoading()) {
+      enqueueCurrent()
+      return
+    }
     stopDictation()
 
     const text = draft().trim()
     const imgs = pendingImages()
     const docs = pendingFiles()
-    const parts: ContentPart[] = []
-
-    if (text) parts.push({ type: 'text', content: text })
-    for (const img of imgs) {
-      parts.push({
-        type: 'image',
-        source: {
-          type: 'data',
-          value: img.base64,
-          mimeType: img.mimeType,
-        },
-      })
-    }
-    for (const doc of docs) {
-      parts.push({
-        type: 'document',
-        source: {
-          type: 'data',
-          value: doc.base64,
-          mimeType: doc.mimeType,
-        },
-        metadata: { filename: doc.name },
-      })
-    }
+    const parts = partsFrom(text, imgs, docs)
 
     if (parts.length === 0) return
 
@@ -1044,11 +1158,7 @@ function ChatThreadSession(props: {
     for (const p of imgs) URL.revokeObjectURL(p.previewUrl)
     setPendingImages([])
     setPendingFiles([])
-    if (imageAttachNoticeTimer != null) {
-      clearTimeout(imageAttachNoticeTimer)
-      imageAttachNoticeTimer = null
-    }
-    setImageAttachNotice(null)
+    clearAttachNotice()
 
     const sendPromise = chat.sendMessage({
       content: parts,
@@ -1158,6 +1268,8 @@ function ChatThreadSession(props: {
         sessionTotalSuffix={sessionTotalSuffix}
         onResendUserMessage={resendUserMessage}
         onRegenerateMessage={regenerateAssistantMessage}
+        onContinueMessage={continueTruncatedMessage}
+        onDeleteMessage={deleteMessage}
         onBranchMessage={branchFromMessage}
         onToggleBookmark={toggleBookmark}
         onSwitchVariant={switchVariant}
@@ -1167,6 +1279,7 @@ function ChatThreadSession(props: {
         onOpenPersonas={props.onOpenPersonas}
         needsSignIn={!props.openRouterApiKey.trim()}
         providerName={getProvider(props.providerId).name}
+        modelKey={() => `${props.providerId}\n${selectedModel()}`}
         onPickStarter={(prompt) => setDraft(prompt)}
         focusedMessageId={focusedMessageId}
       />
@@ -1250,6 +1363,20 @@ function ChatThreadSession(props: {
         onPickSlash={(command) => runSlash(command, '')}
         snippets={props.snippets}
         canSend={canSend}
+        queuedPreview={() => {
+          const q = queued()
+          if (!q) return null
+          return queuePreview({
+            text: q.text,
+            imageCount: q.images.length,
+            fileCount: q.files.length,
+          })
+        }}
+        queuedCanSendNow={() => !chat.isLoading()}
+        onCancelQueued={cancelQueued}
+        onSendQueued={() => {
+          flushQueued()
+        }}
         dictationSupported={dictation !== null}
         dictating={() => dictation?.active() ?? false}
         onToggleDictation={() => {

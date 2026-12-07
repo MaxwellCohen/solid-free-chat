@@ -4,6 +4,7 @@ import {
   isSpeechSynthesisSupported,
   joinDictation,
   markdownToSpeechText,
+  splitSpeechChunks,
 } from './speech'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -26,6 +27,38 @@ describe('joinDictation', () => {
     expect(joinDictation('a ', 'b')).toBe('a b')
     expect(joinDictation('', ' b')).toBe('b')
     expect(joinDictation('a', '  ')).toBe('a')
+  })
+})
+
+describe('splitSpeechChunks', () => {
+  it('keeps short text as one chunk', () => {
+    expect(splitSpeechChunks('Hello there.')).toEqual(['Hello there.'])
+    expect(splitSpeechChunks('   ')).toEqual([])
+  })
+
+  it('splits on sentences before the soft cap', () => {
+    const a = 'A'.repeat(100) + '.'
+    const b = 'B'.repeat(100) + '.'
+    const chunks = splitSpeechChunks(`${a} ${b}`, 150)
+    expect(chunks.length).toBeGreaterThan(1)
+    expect(chunks.join(' ').replace(/\s+/g, ' ')).toContain('A')
+    expect(chunks.every((c) => c.length <= 150)).toBe(true)
+  })
+
+  it('never drops words around mid-word periods', () => {
+    const text =
+      'Version 2.0 is out and pi is 3.14 today. See file.ts for more! Done'
+    const chunks = splitSpeechChunks(text, 30)
+    expect(chunks.join(' ')).toBe(text)
+    expect(chunks.every((c) => c.length <= 30)).toBe(true)
+    expect(chunks[0]).toBe('Version 2.0 is out and pi is')
+  })
+
+  it('hard-splits a long sentence without spaces past the cap', () => {
+    const long = 'x'.repeat(500)
+    const chunks = splitSpeechChunks(long, 100)
+    expect(chunks.length).toBe(5)
+    expect(chunks.every((c) => c.length <= 100)).toBe(true)
   })
 })
 

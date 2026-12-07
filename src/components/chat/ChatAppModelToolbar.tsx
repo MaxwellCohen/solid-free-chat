@@ -12,6 +12,7 @@ import {
 } from '../icons'
 import { getProvider } from '../../lib/providers'
 import type { ChatModelOption } from '../../lib/chat-models'
+import { FilterableModelSelect } from '../FilterableModelSelect'
 import type { HarnessToolDescriptor } from '../../lib/harness/tools'
 
 type ChatAppModelToolbarProps = {
@@ -293,55 +294,26 @@ function NewChatButton(props: { onNewChat: () => void }) {
 
 function ModelPicker(props: { props: ChatAppModelToolbarProps }) {
   return (
-    <label class="text-muted-foreground flex min-w-0 flex-1 items-center gap-2 text-sm">
-      <span class="shrink-0 whitespace-nowrap max-sm:sr-only">Model</span>
-      <select
-        class="border-input bg-background min-w-0 flex-1 rounded-lg border px-2 py-1.5 text-sm"
-        value={props.props.selectedModel()}
-        disabled={props.props.selectDisabled()}
-        onChange={(e) => props.props.onModelChange(e.currentTarget.value)}
-      >
-        <ModelOptionList props={props.props} />
-      </select>
-    </label>
-  )
-}
-
-function ModelOptionList(props: { props: ChatAppModelToolbarProps }) {
-  return (
-    <>
-      <Show when={props.props.modelListLoading()}>
-        <option value={props.props.selectedModel()}>Loading models…</option>
-      </Show>
-      <Show
-        when={!props.props.modelListLoading() && props.props.modelListError()}
-      >
-        <For each={props.props.selectOptions()}>
-          {(model) => (
-            <option value={`${model.providerId}\n${model.id}`}>
-              {props.props.showProvider()
-                ? `${getProvider(model.providerId).name}: `
-                : ''}
-              {model.name} ({model.id})
-            </option>
-          )}
-        </For>
-      </Show>
-      <Show
-        when={!props.props.modelListLoading() && !props.props.modelListError()}
-      >
-        <For each={props.props.selectOptions()}>
-          {(model) => (
-            <option value={`${model.providerId}\n${model.id}`}>
-              {props.props.showProvider()
-                ? `${getProvider(model.providerId).name}: `
-                : ''}
-              {model.name} ({model.id})
-            </option>
-          )}
-        </For>
-      </Show>
-    </>
+    <FilterableModelSelect
+      label="Model"
+      caption="Model"
+      wrapperClass="text-muted-foreground flex min-w-0 flex-1 items-center gap-2 text-sm"
+      class="border-input bg-background min-w-0 flex-1 rounded-lg border px-2 py-1.5 text-sm"
+      value={props.props.selectedModel}
+      disabled={props.props.selectDisabled}
+      options={props.props.selectOptions}
+      pendingLabel={() =>
+        props.props.modelListLoading() ? 'Loading models…' : null
+      }
+      format={(model) =>
+        `${
+          props.props.showProvider()
+            ? `${getProvider(model.providerId).name}: `
+            : ''
+        }${model.name} (${model.id})`
+      }
+      onChange={props.props.onModelChange}
+    />
   )
 }
 

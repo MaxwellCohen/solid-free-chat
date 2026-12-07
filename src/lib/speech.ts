@@ -65,6 +65,65 @@ export function markdownToSpeechText(md: string): string {
     .trim()
 }
 
+/** Soft cap per utterance; Chrome often stalls on longer single utterances. */
+export const SPEECH_CHUNK_CHARS = 220
+
+/**
+ * Split spoken text into short chunks at sentence or word boundaries so
+ * Chrome's speechSynthesis can finish each piece instead of pausing forever.
+ */
+export function splitSpeechChunks(
+  text: string,
+  maxChars = SPEECH_CHUNK_CHARS,
+): string[] {
+  const cleaned = text.replace(/\s+/g, ' ').trim()
+  if (!cleaned) return []
+  if (cleaned.length <= maxChars) return [cleaned]
+  // A sentence ends at a word that ends in punctuation. Splitting on words
+  // keeps "2.0" and "file.ts" whole and can never drop text.
+  const sentences: string[] = []
+  let sentence = ''
+  for (const word of cleaned.split(' ')) {
+    sentence = sentence ? `${sentence} ${word}` : word
+    if (/[.!?]["')\]]*$/.test(word)) {
+      sentences.push(sentence)
+      sentence = ''
+    }
+  }
+  if (sentence) sentences.push(sentence)
+  const chunks: string[] = []
+  let buf = ''
+  const pushBuf = () => {
+    const t = buf.trim()
+    if (t) chunks.push(t)
+    buf = ''
+  }
+  const hardSplit = (s: string) => {
+    let rest = s
+    while (rest.length > maxChars) {
+      let cut = rest.lastIndexOf(' ', maxChars)
+      if (cut < Math.floor(maxChars / 2)) cut = maxChars
+      chunks.push(rest.slice(0, cut).trim())
+      rest = rest.slice(cut).trim()
+    }
+    return rest
+  }
+  for (const raw of sentences) {
+    const piece = raw.trim()
+    if (!piece) continue
+    const next = buf ? `${buf} ${piece}` : piece
+    if (next.length <= maxChars) {
+      buf = next
+      continue
+    }
+    pushBuf()
+    if (piece.length <= maxChars) buf = piece
+    else buf = hardSplit(piece)
+  }
+  pushBuf()
+  return chunks
+}
+
 export type Dictation = {
   start: (baseText: string) => void
   stop: () => void
@@ -130,7 +189,14 @@ export function createDictation(
 const [speakingId, setSpeakingId] = createSignal<string | null>(null)
 export { speakingId }
 
+let speakGeneration = 0
+// Chrome can garbage-collect a queued utterance and then never fires `onend`,
+// which would stall the chunk chain; holding a reference prevents that.
+const liveUtterances = new Set<SpeechSynthesisUtterance>()
+
 export function stopSpeaking() {
+  speakGeneration += 1
+  liveUtterances.clear()
   setSpeakingId(null)
   if (isSpeechSynthesisSupported()) speechSynthesis.cancel()
 }
@@ -138,18 +204,35 @@ export function stopSpeaking() {
 /** Speak markdown for `id`, cancelling any other message. */
 export function speak(id: string, markdown: string) {
   if (!isSpeechSynthesisSupported()) return
+  // Bump first so cancel()'s interrupted onerror from the previous run is ignored.
+  const generation = ++speakGeneration
   speechSynthesis.cancel()
   const text = markdownToSpeechText(markdown)
-  if (!text) {
+  const chunks = splitSpeechChunks(text)
+  if (chunks.length === 0) {
     setSpeakingId(null)
     return
   }
-  const u = new SpeechSynthesisUtterance(text)
-  const done = () => {
-    if (speakingId() === id) setSpeakingId(null)
-  }
-  u.onend = done
-  u.onerror = done
   setSpeakingId(id)
-  speechSynthesis.speak(u)
+
+  const speakNext = (index: number) => {
+    if (generation !== speakGeneration) return
+    if (index >= chunks.length) {
+      if (speakingId() === id) setSpeakingId(null)
+      return
+    }
+    const u = new SpeechSynthesisUtterance(chunks[index])
+    liveUtterances.clear()
+    liveUtterances.add(u)
+    u.onend = () => {
+      if (generation !== speakGeneration) return
+      speakNext(index + 1)
+    }
+    u.onerror = () => {
+      if (generation !== speakGeneration) return
+      if (speakingId() === id) setSpeakingId(null)
+    }
+    speechSynthesis.speak(u)
+  }
+  speakNext(0)
 }
