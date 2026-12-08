@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { renderMarkdownToHtml } from './markdown'
+import { fenceBareSvg, renderMarkdownToHtml } from './markdown'
 
 describe('renderMarkdownToHtml hardening', () => {
   it('opens http(s) links in a new tab safely', () => {
@@ -66,5 +66,33 @@ describe('renderMarkdownToHtml hardening', () => {
       expect(html).not.toContain('<img')
       expect(html).not.toContain('<a ')
     }
+  })
+})
+
+describe('fenceBareSvg', () => {
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">\n  <rect width="10" height="10"/>\n</svg>'
+
+  it('wraps a bare svg in an svg fence', () => {
+    expect(fenceBareSvg(`Here:\n\n${svg}\n\nDone`)).toBe(
+      'Here:\n\n```svg\n<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">\n  <rect width="10" height="10"/>\n</svg>\n```\n\nDone',
+    )
+    expect(renderMarkdownToHtml(svg)).toContain('data-lang="svg"')
+  })
+
+  it('leaves fenced svg alone', () => {
+    const src = '```xml\n' + svg + '\n```'
+    expect(fenceBareSvg(src)).toBe(src)
+  })
+
+  it('opens a fence for an unfinished (streaming) svg', () => {
+    expect(fenceBareSvg('<svg viewBox="0 0 1 1">\n  <rect')).toBe(
+      '```svg\n<svg viewBox="0 0 1 1">\n  <rect',
+    )
+  })
+
+  it('ignores inline svg mentions inside prose', () => {
+    const src = 'Use an <svg> element.'
+    expect(fenceBareSvg(src)).toBe(src)
   })
 })
