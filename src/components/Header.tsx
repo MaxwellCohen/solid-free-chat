@@ -1,8 +1,9 @@
-import { Link } from '@tanstack/solid-router'
+import { Link, useLocation } from '@tanstack/solid-router'
 
 import { For, Show, createSignal, onSettled } from 'solid-js'
 
-import { Download } from './icons'
+import { ChevronDown, Download } from './icons'
+import { createDismissable } from './createDismissable'
 import ThemeSwitcher from './ThemeSwitcher'
 
 type InstallPromptEvent = Event & {
@@ -51,56 +52,94 @@ function InstallButton() {
 }
 
 const NAV_LINKS = [
-  { to: '/', label: 'Chat' },
-  { to: '/review', label: 'Review' },
-  { to: '/saved', label: 'Saved' },
-  { to: '/insights', label: 'Insights' },
-  { to: '/arena', label: 'Arena' },
-  { to: '/study', label: 'Study' },
-  { to: '/roundtable', label: 'Roundtable' },
-  { to: '/gallery', label: 'Gallery' },
-  { to: '/dev', label: 'Dev' },
-  { to: '/about', label: 'About' },
+  { to: '/', label: 'Chat', primary: true },
+  { to: '/review', label: 'Review', primary: true },
+  { to: '/saved', label: 'Saved', primary: true },
+  { to: '/arena', label: 'Arena', primary: true },
+  { to: '/study', label: 'Study', primary: true },
+  { to: '/roundtable', label: 'Roundtable', primary: true },
+  { to: '/gallery', label: 'Gallery', primary: true },
+  { to: '/insights', label: 'Insights', primary: false },
+  { to: '/dev', label: 'Dev', primary: false },
+  { to: '/about', label: 'About', primary: false },
 ] as const
 
-function MobileMenu() {
-  const [open, setOpen] = createSignal(false)
-  let button: HTMLButtonElement | undefined
-  let panel: HTMLDivElement | undefined
+const PRIMARY_LINKS = NAV_LINKS.filter((l) => l.primary)
+const MORE_LINKS = NAV_LINKS.filter((l) => !l.primary)
 
-  const close = (refocus = false) => {
-    setOpen(false)
-    if (refocus) button?.focus()
-  }
+const LINK_CLASS =
+  'text-muted-foreground hover:text-foreground rounded-md px-2.5 py-1.5 no-underline transition-colors'
+const ACTIVE_LINK_CLASS =
+  'text-foreground bg-muted rounded-md px-2.5 py-1.5 no-underline transition-colors'
 
-  onSettled(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && open()) close(true)
-    }
-    const onDown = (e: PointerEvent) => {
-      if (!open()) return
-      const t = e.target as Node
-      if (panel?.contains(t) || button?.contains(t)) return
-      close()
-    }
-    addEventListener('keydown', onKey)
-    addEventListener('pointerdown', onDown)
-    return () => {
-      removeEventListener('keydown', onKey)
-      removeEventListener('pointerdown', onDown)
-    }
-  })
+function MoreMenu() {
+  const pop = createDismissable()
+  const location = useLocation()
+  const moreActive = () =>
+    MORE_LINKS.some((l) => location().pathname.startsWith(l.to))
 
   return (
-    <div class="md:hidden">
+    <div class="relative">
       <button
-        ref={button}
+        ref={pop.triggerRef}
+        type="button"
+        aria-expanded={pop.open() ? 'true' : 'false'}
+        aria-controls="more-nav"
+        class={[
+          'hover:text-foreground inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 transition-colors',
+          moreActive() ? 'text-foreground bg-muted' : 'text-muted-foreground',
+        ]}
+        onClick={pop.toggle}
+      >
+        More
+        <ChevronDown
+          class={[
+            'size-3.5 transition-transform',
+            { 'rotate-180': pop.open() },
+          ]}
+          aria-hidden="true"
+        />
+      </button>
+      <Show when={pop.open()}>
+        <div
+          ref={pop.panelRef}
+          id="more-nav"
+          class="border-border bg-card absolute top-full right-0 z-50 mt-2 flex min-w-40 flex-col gap-0.5 rounded-lg border p-1 shadow-lg"
+        >
+          <For each={MORE_LINKS}>
+            {(l) => (
+              <Link
+                to={l.to}
+                class="text-muted-foreground hover:text-foreground hover:bg-muted rounded-md px-3 py-2 no-underline transition-colors"
+                activeProps={{
+                  class:
+                    'text-foreground bg-muted rounded-md px-3 py-2 no-underline transition-colors',
+                }}
+                onClick={() => pop.close()}
+              >
+                {l.label}
+              </Link>
+            )}
+          </For>
+        </div>
+      </Show>
+    </div>
+  )
+}
+
+function MobileMenu() {
+  const pop = createDismissable()
+
+  return (
+    <div class="lg:hidden">
+      <button
+        ref={pop.triggerRef}
         type="button"
         aria-label="Menu"
-        aria-expanded={open() ? 'true' : 'false'}
+        aria-expanded={pop.open() ? 'true' : 'false'}
         aria-controls="mobile-nav"
         class="border-border bg-muted/50 text-foreground hover:bg-muted inline-flex size-9 items-center justify-center rounded-lg border transition-colors"
-        onClick={() => setOpen(!open())}
+        onClick={pop.toggle}
       >
         <svg
           viewBox="0 0 24 24"
@@ -114,15 +153,15 @@ function MobileMenu() {
           <path d="M4 7h16M4 12h16M4 17h16" />
         </svg>
       </button>
-      <Show when={open()}>
+      <Show when={pop.open()}>
         <div
-          ref={panel}
+          ref={pop.panelRef}
           id="mobile-nav"
           class="border-border bg-card absolute inset-x-0 top-14 z-50 border-b shadow-lg"
         >
           <nav
             aria-label="Main"
-            class="mx-auto flex max-w-6xl flex-col gap-1 p-3 text-base font-medium"
+            class="mx-auto grid max-w-6xl grid-cols-2 gap-1 p-3 text-base font-medium sm:grid-cols-3"
           >
             <For each={NAV_LINKS}>
               {(l) => (
@@ -134,7 +173,7 @@ function MobileMenu() {
                       'text-foreground bg-muted rounded-md px-3 py-2.5 no-underline transition-colors',
                   }}
                   activeOptions={{ exact: l.to === '/' }}
-                  onClick={() => close()}
+                  onClick={() => pop.close()}
                 >
                   {l.label}
                 </Link>
@@ -150,7 +189,7 @@ function MobileMenu() {
 export default function Header() {
   return (
     <header class="border-border bg-card text-card-foreground in-data-[zen]:hidden sticky top-0 z-50 h-14 border-b shadow-sm">
-      <nav class="mx-auto flex h-full max-w-6xl flex-nowrap items-center gap-x-2 px-3 sm:gap-x-4 sm:px-4">
+      <div class="mx-auto flex h-full max-w-6xl flex-nowrap items-center gap-x-2 px-3 sm:gap-x-4 sm:px-4">
         <h2 class="m-0 shrink-0 text-base font-semibold tracking-tight">
           <Link
             to="/"
@@ -164,31 +203,32 @@ export default function Header() {
           </Link>
         </h2>
 
-        <div class="hidden min-w-0 flex-1 items-center justify-center gap-x-1 px-2 text-sm font-medium whitespace-nowrap md:flex">
-          <For each={NAV_LINKS}>
+        <nav
+          aria-label="Primary"
+          class="hidden min-w-0 flex-1 items-center justify-center gap-x-0.5 text-sm font-medium whitespace-nowrap lg:flex"
+        >
+          <For each={PRIMARY_LINKS}>
             {(l) => (
               <Link
                 to={l.to}
-                class="text-muted-foreground hover:text-foreground rounded-md px-2.5 py-1.5 no-underline transition-colors"
-                activeProps={{
-                  class:
-                    'text-foreground bg-muted rounded-md px-2.5 py-1.5 no-underline transition-colors',
-                }}
+                class={LINK_CLASS}
+                activeProps={{ class: ACTIVE_LINK_CLASS }}
                 activeOptions={{ exact: l.to === '/' }}
               >
                 {l.label}
               </Link>
             )}
           </For>
-        </div>
-        <div class="flex-1 md:hidden" />
+          <MoreMenu />
+        </nav>
+        <div class="flex-1 lg:hidden" />
 
         <div class="flex shrink-0 items-center gap-2">
           <InstallButton />
           <ThemeSwitcher />
           <MobileMenu />
         </div>
-      </nav>
+      </div>
     </header>
   )
 }

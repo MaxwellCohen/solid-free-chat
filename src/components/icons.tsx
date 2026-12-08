@@ -4,6 +4,7 @@ import type { JSX } from '@solidjs/web'
 
 import checkCircle2 from 'lucide/dist/esm/icons/circle-check.mjs'
 import check from 'lucide/dist/esm/icons/check.mjs'
+import chevronDown from 'lucide/dist/esm/icons/chevron-down.mjs'
 import chevronLeft from 'lucide/dist/esm/icons/chevron-left.mjs'
 import chevronRight from 'lucide/dist/esm/icons/chevron-right.mjs'
 import circleAlert from 'lucide/dist/esm/icons/circle-alert.mjs'
@@ -75,6 +76,7 @@ function createIcon(icon: IconNode) {
 
 export const CheckCircle2 = createIcon(checkCircle2)
 export const Check = createIcon(check)
+export const ChevronDown = createIcon(chevronDown)
 export const ChevronLeft = createIcon(chevronLeft)
 export const ChevronRight = createIcon(chevronRight)
 export const CircleAlert = createIcon(circleAlert)
