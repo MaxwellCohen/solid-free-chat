@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { computeInsights, dayKey } from './insights'
+import { computeInsights, dayKey, formatDayKey, shortLabel } from './insights'
 
 const NOW = new Date(2026, 5, 10, 12).getTime()
 const DAY = 86_400_000
@@ -74,5 +74,57 @@ describe('computeInsights', () => {
       NOW,
     )
     expect(r.currentStreak).toBe(2)
+  })
+})
+
+describe('insights extras', () => {
+  it('matches hand-counted numbers for a small history', () => {
+    const r = computeInsights(
+      state({
+        a: { title: 'Alpha', msgs: [msg(0, 10), msg(0, 5), msg(1), msg(3)] },
+        b: { title: '', msgs: [msg(3, 7), msg(3), msg(40, 100)] },
+        c: { title: 'Empty', msgs: [] },
+      }),
+      NOW,
+    )
+    expect(r.chats).toBe(3)
+    expect(r.messages).toBe(7)
+    expect(r.tokens).toBe(122)
+    expect(r.cost).toBe(0)
+    // Days with messages: today, yesterday, 3 days ago, 40 days ago.
+    expect(r.activeDays).toBe(4)
+    expect(r.currentStreak).toBe(2)
+    expect(r.longestStreak).toBe(2)
+    expect(r.busiestDay).toEqual({ day: dayKey(NOW - 3 * DAY), count: 3 })
+    expect(r.perDay).toHaveLength(30)
+    // The message from 40 days ago is outside the 30-day chart.
+    expect(r.perDay.reduce((n, d) => n + d.count, 0)).toBe(6)
+    expect(r.perDay.at(-1)).toEqual({ day: dayKey(NOW), count: 2 })
+    expect(r.topByTokens.map((x) => [x.title, x.tokens])).toEqual([
+      ['Untitled chat', 107],
+      ['Alpha', 15],
+    ])
+    expect(r.longest.map((x) => [x.id, x.messages])).toEqual([
+      ['a', 4],
+      ['b', 3],
+      ['c', 0],
+    ])
+  })
+
+  it('has no busiest day without messages', () => {
+    expect(computeInsights(state({}), NOW).busiestDay).toBeNull()
+  })
+
+  it('shortens long labels with an ellipsis', () => {
+    expect(shortLabel('short')).toBe('short')
+    expect(shortLabel('a'.repeat(28))).toBe('a'.repeat(28))
+    const cut = shortLabel('x'.repeat(40))
+    expect(cut).toHaveLength(28)
+    expect(cut.endsWith('…')).toBe(true)
+    expect(shortLabel('one   two\nthree', 20)).toBe('one two three')
+  })
+
+  it('formats a day key without the year', () => {
+    expect(formatDayKey('2026-06-09', 'en-US')).toBe('Jun 9')
   })
 })

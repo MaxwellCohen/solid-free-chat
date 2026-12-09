@@ -1,7 +1,19 @@
 import { describe, expect, it } from 'vitest'
-import { leaderboard, loadArenaWins, recordArenaWin } from './arena-stats'
-import { normalizeTargets, runArena } from './arena'
+import {
+  clearArenaWins,
+  leaderboard,
+  loadArenaWins,
+  recordArenaWin,
+  undoArenaWin,
+} from './arena-stats'
+import {
+  ARENA_EMPTY_MESSAGE,
+  arenaErrorMessage,
+  normalizeTargets,
+  runArena,
+} from './arena'
 import type { ArenaChunk, ArenaColumn, ArenaRunner } from './arena'
+import { classifyChatError } from './chat-error'
 
 const a = { providerId: 'openrouter', modelId: 'a' }
 const b = { providerId: 'openrouter', modelId: 'b' }
@@ -45,6 +57,22 @@ describe('runArena', () => {
     expect(new Set(updates)).toEqual(new Set([0, 1, 2]))
   })
 
+  it('marks only busy or limited OpenRouter columns as able to try the router', async () => {
+    // eslint-disable-next-line require-yield -- fails before any text
+    const runner: ArenaRunner = async function* (t) {
+      throw new Error(t.modelId === 'b' ? 'boom' : '429 rate limit')
+    }
+    const router = { providerId: 'openrouter', modelId: 'openrouter/free' }
+    const res = await runArena({
+      prompt: 'hi',
+      targets: [a, b, router],
+      runner,
+      signal: new AbortController().signal,
+      onUpdate: () => {},
+    })
+    expect(res.map((col) => !!col.canTryRouter)).toEqual([true, false, false])
+  })
+
   it('marks columns stopped on abort', async () => {
     const ac = new AbortController()
     const runner: ArenaRunner = async function* (_t, _p, signal) {
@@ -62,6 +90,39 @@ describe('runArena', () => {
     })
     expect(res.map((r) => r.status)).toEqual(['stopped', 'stopped'])
     expect(last[0].status).toBe('stopped')
+  })
+
+  it('a model that finishes without a word is an error with Retry, not Done', async () => {
+    const runner: ArenaRunner = async function* (t) {
+      if (t.modelId === 'a') yield { type: 'text', delta: '  ' }
+      else yield { type: 'text', delta: 'answer' }
+    }
+    const res = await runArena({
+      prompt: 'p',
+      targets: [a, b],
+      runner,
+      signal: new AbortController().signal,
+      onUpdate: () => {},
+    })
+    expect(res.map((r) => r.status)).toEqual(['error', 'done'])
+    expect(res[0].error).toBe(ARENA_EMPTY_MESSAGE)
+  })
+
+  it('drops the partial answer when the runner restarts', async () => {
+    const runner: ArenaRunner = async function* () {
+      yield { type: 'text', delta: 'half an ans' }
+      yield { type: 'restart' }
+      yield { type: 'text', delta: 'whole answer' }
+    }
+    const [r] = await runArena({
+      prompt: 'p',
+      targets: [a],
+      runner,
+      signal: new AbortController().signal,
+      onUpdate: () => {},
+    })
+    expect(r.text).toBe('whole answer')
+    expect(r.status).toBe('done')
   })
 
   it('tracks elapsed time with an injected clock', async () => {
@@ -103,7 +164,35 @@ describe('arena stats', () => {
       { modelId: 'x', wins: 1 },
     ])
   })
+  it('undos and clears wins', () => {
+    const m = new Map<string, string>()
+    const st = {
+      getItem: (k: string) => m.get(k) ?? null,
+      setItem: (k: string, v: string) => void m.set(k, v),
+      removeItem: (k: string) => void m.delete(k),
+    }
+    recordArenaWin('x', st)
+    recordArenaWin('x', st)
+    expect(undoArenaWin('x', st)).toEqual({ x: 1 })
+    expect(undoArenaWin('x', st)).toEqual({})
+    recordArenaWin('y', st)
+    clearArenaWins(st)
+    expect(loadArenaWins(st)).toEqual({})
+  })
   it('tolerates corrupt data', () => {
     expect(loadArenaWins({ getItem: () => '[1' })).toEqual({})
+  })
+})
+
+describe('arenaErrorMessage', () => {
+  it('keeps friendly details and hides raw dumps', () => {
+    expect(
+      arenaErrorMessage(classifyChatError(new Error('429 rate limit'))),
+    ).toMatch(/too many|retry/i)
+    expect(
+      arenaErrorMessage(
+        classifyChatError(new Error('{"error":{"message":"nope"}}')),
+      ),
+    ).toBe('Something went wrong')
   })
 })

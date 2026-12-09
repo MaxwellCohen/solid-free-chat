@@ -1,6 +1,8 @@
 export type ChatErrorKind =
   | 'auth'
   | 'rate-limit'
+  | 'busy'
+  | 'timeout'
   | 'credits'
   | 'model-unavailable'
   | 'network'
@@ -9,6 +11,13 @@ export type ChatErrorKind =
 
 const MODEL_UNAVAILABLE =
   /only available on|no endpoints found for|not a valid model|model[_ ]not[_ ]found|\bmodels?[\s/:]+\S+\s+(?:is\s+|has been\s+)?(?:not found|does not exist|no longer available|not available|deprecated|decommissioned)/i
+
+const BUSY_STATUS = new Set([408, 502, 503, 504, 529])
+const MODEL_BUSY =
+  /model busy \(\d+\)|high demand|overloaded|temporarily unavailable|currently unavailable|service unavailable/i
+const INPUT_TOKEN_LIMIT =
+  /input[_ ]tokens?[_ ](count|per[_ ]minute)|input tokens per minute/i
+const DAILY_LIMIT = /per[- ]day|daily (limit|quota)|requests per day/i
 
 export type ChatErrorInfo = {
   kind: ChatErrorKind
@@ -142,6 +151,22 @@ export function classifyChatError(
   }
   if (status === 429 || /rate.?limit|too many requests/i.test(message)) {
     const retryAfterSeconds = readRetryAfter(error, message)
+    if (DAILY_LIMIT.test(message)) {
+      return {
+        kind: 'rate-limit',
+        title: 'Daily limit reached',
+        detail: `You have used today's free requests for this model on ${provider}. Pick another model or try again tomorrow.`,
+        needsReconnect: false,
+      }
+    }
+    if (INPUT_TOKEN_LIMIT.test(message)) {
+      return {
+        kind: 'rate-limit',
+        title: 'Too much text for this model',
+        detail: `This is more text than ${provider} lets this free model read per minute, so waiting will not help. Pick another model, or shorten the chat.`,
+        needsReconnect: false,
+      }
+    }
     return {
       kind: 'rate-limit',
       title: 'Rate limited',
@@ -161,7 +186,27 @@ export function classifyChatError(
       needsReconnect: false,
     }
   }
+  if (
+    (status !== undefined && BUSY_STATUS.has(status)) ||
+    MODEL_BUSY.test(message)
+  ) {
+    return {
+      kind: 'busy',
+      title: 'Model is busy',
+      detail:
+        'This model is overloaded right now. Retry in a moment, or pick another model.',
+      needsReconnect: false,
+    }
+  }
   const name = error instanceof Error ? error.name : ''
+  if (name === 'RequestStalledError' || /stopped responding/i.test(message)) {
+    return {
+      kind: 'timeout',
+      title: 'No response',
+      detail: 'The model stopped responding. Retry to try again.',
+      needsReconnect: false,
+    }
+  }
   if (
     name === 'TypeError' ||
     name === 'NetworkError' ||

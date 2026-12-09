@@ -1,7 +1,12 @@
 import { createFileRoute } from '@tanstack/solid-router'
 import ChatApp from '../components/chat/ChatApp'
 
-export const Route = createFileRoute('/')({ component: Home })
+export const Route = createFileRoute('/')({
+  component: Home,
+  head: () => ({
+    meta: [{ title: 'Chat · Solid Free Chat' }],
+  }),
+})
 
 function Home() {
   return (

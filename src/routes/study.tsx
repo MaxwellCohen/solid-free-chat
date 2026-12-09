@@ -1,38 +1,53 @@
-import { Link, createFileRoute } from '@tanstack/solid-router'
-import { For, Show, createMemo, createSignal, onSettled } from 'solid-js'
+import { createFileRoute } from '@tanstack/solid-router'
+import {
+  For,
+  Show,
+  createEffect,
+  createMemo,
+  createSignal,
+  onSettled,
+} from 'solid-js'
 
+import { ApiKeyNotice } from '../components/ApiKeyNotice'
+import { FilterableModelSelect } from '../components/FilterableModelSelect'
+import { StudyBrowse } from '../components/study/StudyBrowse'
+import { StudyReview } from '../components/study/StudyReview'
+import { BTN, PRIMARY } from '../components/study/styles'
 import { messageToPlainText } from '../components/chat/chat-thread-utils'
 import type { ChatUIMessage } from '../store/chat.store'
 import type { ChatModelOption } from '../lib/chat-models'
+import { hasAnyApiKey } from '../lib/connect-request'
 import { loadChatStateAsync } from '../lib/chat-persistence'
 import {
   FLASHCARD_SYSTEM_PROMPT,
   buildFlashcardMessages,
+  countStreamingCards,
   deckToJson,
   deckToTsv,
   dueCards,
   dueCount,
   gradeCard,
   loadDecks,
+  loadStudyDraft,
+  loadStudySession,
   newDeck,
+  parseDeckImport,
   parseFlashcards,
   saveDecks,
+  saveStudyDraft,
+  saveStudySession,
 } from '../lib/flashcards'
-import type { Deck, Grade } from '../lib/flashcards'
-import { runAgent } from '../lib/harness/run-agent-lazy'
+import type { Deck, Grade, StudySession } from '../lib/flashcards'
 import { isEditableTarget } from '../lib/keyboard-shortcuts'
+import { modelErrorMessage, runModelText } from '../lib/model-run'
 import { loadAllModelOptions } from '../lib/model-options'
-import { loadStoredApiKey } from '../lib/openrouter-key-storage'
-import { FilterableModelSelect } from '../components/FilterableModelSelect'
 
 export const Route = createFileRoute('/study')({
   component: Study,
+  head: () => ({
+    meta: [{ title: 'Study · Solid Free Chat' }],
+  }),
 })
-
-const BTN =
-  'border-border text-foreground hover:bg-muted rounded-lg border px-3 py-1.5 text-sm font-medium disabled:opacity-50'
-const PRIMARY =
-  'bg-primary text-primary-foreground rounded-lg px-4 py-2 text-sm font-medium disabled:opacity-50'
 
 function download(name: string, mime: string, text: string) {
   const url = URL.createObjectURL(new Blob([text], { type: mime }))
@@ -49,6 +64,11 @@ const fileSlug = (name: string) =>
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-|-$/g, '') || 'deck'
 
+type View =
+  | { kind: 'home' }
+  | { kind: 'review'; deckId: string }
+  | { kind: 'browse'; deckId: string }
+
 function Study() {
   const [options, setOptions] = createSignal<ChatModelOption[]>([])
   const [pick, setPick] = createSignal('')
@@ -57,11 +77,25 @@ function Study() {
   const [decks, setDecks] = createSignal<Deck[]>([])
   const [hasKey, setHasKey] = createSignal(true)
   const [generating, setGenerating] = createSignal(false)
+  const [genElapsed, setGenElapsed] = createSignal(0)
+  const [waitNote, setWaitNote] = createSignal('')
+  const [streamCards, setStreamCards] = createSignal(0)
   const [error, setError] = createSignal('')
-  const [reviewId, setReviewId] = createSignal<string | null>(null)
+  const [reviewNote, setReviewNote] = createSignal('')
+  const [view, setView] = createSignal<View>({ kind: 'home' })
   const [queue, setQueue] = createSignal<string[]>([])
   const [flipped, setFlipped] = createSignal(false)
+  const [practice, setPractice] = createSignal(false)
+  const [sessionTotal, setSessionTotal] = createSignal(0)
+  const [confirmDeleteId, setConfirmDeleteId] = createSignal<string | null>(
+    null,
+  )
+  const [importMsg, setImportMsg] = createSignal('')
   let abort: AbortController | undefined
+  let running = false
+  let reviewCardEl: HTMLDivElement | undefined
+  let importInput: HTMLInputElement | undefined
+  let elapsedTimer: ReturnType<typeof setInterval> | undefined
 
   const encode = (providerId: string, modelId: string) =>
     `${providerId}\n${modelId}`
@@ -78,31 +112,66 @@ function Study() {
     saveDecks(next)
   }
 
+  const persistDraft = (src: string, deckName: string) => {
+    setSource(src)
+    setName(deckName)
+    saveStudyDraft({ source: src, name: deckName })
+  }
+
+  // Shows the answer and saves that, so a reload keeps the card turned over.
+  // `flipped()` would still read false here: Solid applies the write later.
+  const flip = () => {
+    setFlipped(true)
+    const v = view()
+    if (v.kind !== 'review') {
+      saveStudySession(null)
+      return
+    }
+    const session: StudySession = {
+      deckId: v.deckId,
+      queue: queue(),
+      flipped: true,
+      practice: practice(),
+      total: sessionTotal(),
+    }
+    saveStudySession(session)
+  }
+
+  const focusCard = () => {
+    queueMicrotask(() => reviewCardEl?.focus())
+  }
+
   onSettled(() => {
     setDecks(loadDecks())
-    setHasKey(!!loadStoredApiKey('openrouter').key.trim())
+    const draft = loadStudyDraft()
+    setSource(draft.source)
+    setName(draft.name)
+    setHasKey(hasAnyApiKey())
     void loadAllModelOptions().then((r) => {
       setOptions(r.options)
-      setHasKey(
-        !!loadStoredApiKey('openrouter').key.trim() ||
-          r.options.some(
-            (o) => !!loadStoredApiKey(o.providerId ?? 'openrouter').key.trim(),
-          ),
-      )
+      setHasKey(hasAnyApiKey())
       if (!pick() && r.options[0]) {
         setPick(
           encode(r.options[0].providerId ?? 'openrouter', r.options[0].id),
         )
       }
     })
+    const saved = loadStudySession()
+    if (saved && loadDecks().some((d) => d.id === saved.deckId)) {
+      setView({ kind: 'review', deckId: saved.deckId })
+      setQueue(saved.queue)
+      setFlipped(saved.flipped)
+      setPractice(saved.practice)
+      setSessionTotal(saved.total)
+    }
     const onKey = (e: KeyboardEvent) => {
-      if (!reviewId() || e.ctrlKey || e.metaKey || e.altKey) return
+      if (view().kind !== 'review' || e.ctrlKey || e.metaKey || e.altKey) return
       if (isEditableTarget(e.target)) return
       if (e.key === ' ') {
         const tag = (e.target as HTMLElement | null)?.tagName
         if (tag === 'BUTTON' || tag === 'A') return
         e.preventDefault()
-        if (!flipped()) setFlipped(true)
+        if (!flipped()) flip()
       } else if (
         flipped() &&
         (e.key === '1' || e.key === '2' || e.key === '3')
@@ -115,7 +184,14 @@ function Study() {
     return () => {
       window.removeEventListener('keydown', onKey)
       abort?.abort()
+      if (elapsedTimer) clearInterval(elapsedTimer)
     }
+  })
+
+  createEffect(confirmDeleteId, (id) => {
+    if (!id) return
+    const t = setTimeout(() => setConfirmDeleteId(null), 4000)
+    return () => clearTimeout(t)
   })
 
   const canGenerate = () =>
@@ -140,38 +216,67 @@ function Study() {
       setError('The current chat has no text to study yet.')
       return
     }
-    setSource(text)
-    if (!name().trim() && id) {
-      const conv = saved.conversationsById[id] as { title?: string } | undefined
-      setName(conv?.title ?? '')
+    const deckName =
+      name().trim() ||
+      ((id
+        ? (saved.conversationsById[id] as { title?: string } | undefined)?.title
+        : '') ??
+        '')
+    persistDraft(text, deckName)
+  }
+
+  function startElapsed() {
+    const started = Date.now()
+    setGenElapsed(0)
+    if (elapsedTimer) clearInterval(elapsedTimer)
+    elapsedTimer = setInterval(() => {
+      setGenElapsed(Math.floor((Date.now() - started) / 1000))
+    }, 500)
+  }
+
+  function stopElapsed() {
+    if (elapsedTimer) {
+      clearInterval(elapsedTimer)
+      elapsedTimer = undefined
     }
   }
 
   async function generate() {
     const t = target()
-    if (!t) return
+    // A second click (or Ctrl+Enter) before the button turns off must not
+    // start a second deck.
+    if (!t || running) return
+    running = true
     setError('')
     setGenerating(true)
-    abort = new AbortController()
+    setWaitNote('')
+    setStreamCards(0)
+    startElapsed()
+    abort?.abort()
+    const controller = new AbortController()
+    abort = controller
+    let usedRouter = false
     try {
-      let out = ''
-      for await (const chunk of runAgent({
-        apiKey: loadStoredApiKey(t.providerId).key.trim(),
-        providerId: t.providerId,
-        model: t.modelId,
+      const out = await runModelText({
+        target: t,
         messages: buildFlashcardMessages(source()),
         systemPrompt: FLASHCARD_SYSTEM_PROMPT,
         temperature: 0.4,
         maxTokens: 2000,
         tools: [],
-        abortSignal: abort.signal,
-      })) {
-        if (chunk.type === 'TEXT_MESSAGE_CONTENT') out += chunk.delta
-        else if (chunk.type === 'RUN_ERROR') throw new Error(chunk.message)
-      }
+        signal: controller.signal,
+        onNote: setWaitNote,
+        onText: (soFar) => setStreamCards(countStreamingCards(soFar)),
+        onRouterFallback: () => {
+          usedRouter = true
+        },
+      })
+      if (controller.signal.aborted) return
       const pairs = parseFlashcards(out)
       if (pairs.length === 0) {
-        setError('The model did not return usable flashcards. Try again.')
+        setError(
+          'The model did not return usable flashcards. Try again or pick another model.',
+        )
         return
       }
       const deck = newDeck(
@@ -181,51 +286,118 @@ function Study() {
         pairs,
       )
       persist([deck, ...decks()])
-      setSource('')
-      setName('')
-      startReview(deck)
+      persistDraft('', '')
+      startReview(deck, false)
+      if (usedRouter)
+        setReviewNote(
+          'The model you picked could not answer just now, so the Free Models Router wrote these cards.',
+        )
     } catch (e) {
-      if (!abort.signal.aborted) {
-        setError(e instanceof Error ? e.message : String(e))
-      }
+      if (!controller.signal.aborted)
+        setError(modelErrorMessage(e, t.providerId))
     } finally {
+      running = false
+      stopElapsed()
       setGenerating(false)
+      setStreamCards(0)
     }
   }
 
-  const deck = createMemo(() => decks().find((d) => d.id === reviewId()))
-  const current = createMemo(() => {
-    const id = queue()[0]
-    return deck()?.cards.find((c) => c.id === id)
+  const activeDeck = createMemo(() => {
+    const v = view()
+    if (v.kind === 'home') return undefined
+    return decks().find((d) => d.id === v.deckId)
   })
 
-  function startReview(d: Deck) {
-    setQueue(dueCards(d).map((c) => c.id))
+  function startReview(d: Deck, asPractice: boolean) {
+    setReviewNote('')
+    const ids = asPractice
+      ? d.cards.map((c) => c.id)
+      : dueCards(d).map((c) => c.id)
+    setPractice(asPractice)
+    setQueue(ids)
+    setSessionTotal(ids.length || d.cards.length)
     setFlipped(false)
-    setReviewId(d.id)
+    setView({ kind: 'review', deckId: d.id })
+    saveStudySession({
+      deckId: d.id,
+      queue: ids,
+      flipped: false,
+      practice: asPractice,
+      total: ids.length || d.cards.length,
+    })
+    focusCard()
   }
 
   function grade(g: Grade) {
-    const d = deck()
-    const c = current()
+    const d = activeDeck()
+    const id = queue()[0]
+    const c = d?.cards.find((x) => x.id === id)
     if (!d || !c || !flipped()) return
-    const graded = gradeCard(c, g)
-    persist(
-      decks().map((x) =>
-        x.id === d.id
-          ? { ...x, cards: x.cards.map((k) => (k.id === c.id ? graded : k)) }
-          : x,
-      ),
-    )
-    // "Again" cards come back at the end of this session.
-    setQueue((q) => (g === 'again' ? [...q.slice(1), c.id] : q.slice(1)))
+    if (!practice()) {
+      const graded = gradeCard(c, g)
+      persist(
+        decks().map((x) =>
+          x.id === d.id
+            ? { ...x, cards: x.cards.map((k) => (k.id === c.id ? graded : k)) }
+            : x,
+        ),
+      )
+    }
+    // "Again" cards come back at the end of this session (scheduled mode only).
+    const nextQueue =
+      !practice() && g === 'again'
+        ? [...queue().slice(1), c.id]
+        : queue().slice(1)
+    setQueue(nextQueue)
     setFlipped(false)
+    saveStudySession({
+      deckId: d.id,
+      queue: nextQueue,
+      flipped: false,
+      practice: practice(),
+      total: sessionTotal(),
+    })
+    focusCard()
+  }
+
+  function updateDeck(next: Deck) {
+    persist(decks().map((d) => (d.id === next.id ? next : d)))
   }
 
   function remove(d: Deck) {
-    if (!window.confirm(`Delete deck "${d.name}"?`)) return
     persist(decks().filter((x) => x.id !== d.id))
-    if (reviewId() === d.id) setReviewId(null)
+    setConfirmDeleteId(null)
+    const v = view()
+    if (v.kind !== 'home' && v.deckId === d.id) {
+      setView({ kind: 'home' })
+      saveStudySession(null)
+    }
+  }
+
+  function onImportFile(file: File) {
+    setImportMsg('')
+    setError('')
+    void file.text().then((raw) => {
+      const parsed = parseDeckImport(raw)
+      if (!parsed) {
+        setError('Could not import that file. Use a deck JSON export.')
+        return
+      }
+      const deck = newDeck(parsed.name, parsed.cards)
+      persist([deck, ...decks()])
+      setImportMsg(`Imported “${deck.name}” (${deck.cards.length} cards).`)
+    })
+  }
+
+  const genStatus = () => {
+    if (!generating()) return ''
+    const cards = streamCards()
+    const sec = genElapsed()
+    if (waitNote()) return `${waitNote()} (${sec}s so far)`
+    const cardBit =
+      cards > 0 ? `${cards} card${cards === 1 ? '' : 's'} so far · ` : ''
+    return `Generating… ${cardBit}${sec}s`
   }
 
   return (
@@ -239,100 +411,177 @@ function Study() {
       </p>
 
       <Show when={!hasKey()}>
-        <p
-          class="border-border bg-card mb-4 rounded-xl border p-4 text-sm"
-          role="status"
-        >
-          Add an API key to generate flashcards.{' '}
-          <Link to="/" class="text-primary underline-offset-4 hover:underline">
-            Connect OpenRouter in chat
-          </Link>
-        </p>
+        <ApiKeyNotice action="generate flashcards" />
       </Show>
 
-      <Show
-        when={deck()}
-        keyed
-        fallback={
-          <>
-            <section
-              class="border-border bg-card mb-6 rounded-xl border p-4"
-              aria-label="Generate flashcards"
-            >
-              <div class="mb-2 flex flex-wrap items-center gap-2">
+      <Show when={view().kind === 'browse' ? activeDeck() : undefined}>
+        {(d) => (
+          <StudyBrowse
+            deck={d()}
+            onChange={updateDeck}
+            onBack={() => {
+              setView({ kind: 'home' })
+              saveStudySession(null)
+            }}
+            onStartReview={(asPractice) => startReview(d(), asPractice)}
+          />
+        )}
+      </Show>
+
+      <Show when={view().kind === 'review' ? activeDeck() : undefined}>
+        {(d) => (
+          <StudyReview
+            deck={d()}
+            queue={queue()}
+            total={sessionTotal()}
+            flipped={flipped()}
+            practice={practice()}
+            note={reviewNote()}
+            onFlip={flip}
+            onGrade={grade}
+            onBack={() => {
+              setView({ kind: 'home' })
+              saveStudySession(null)
+            }}
+            onPracticeAll={() => startReview(d(), true)}
+            cardRef={(el) => {
+              reviewCardEl = el
+            }}
+          />
+        )}
+      </Show>
+
+      <Show when={view().kind === 'home'}>
+        <>
+          <section
+            class="border-border bg-card mb-6 rounded-xl border p-4"
+            aria-label="Generate flashcards"
+          >
+            <div class="mb-2 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                class={BTN}
+                onClick={() => void useCurrentChat()}
+              >
+                Use current chat
+              </button>
+              <FilterableModelSelect
+                label="Study model"
+                placeholder="Choose model…"
+                class="border-input bg-background max-w-64 min-w-0 rounded-lg border px-2 py-1.5 text-sm"
+                value={pick}
+                options={options}
+                onChange={setPick}
+              />
+              <button
+                type="button"
+                class={BTN}
+                onClick={() => importInput?.click()}
+              >
+                Import JSON
+              </button>
+              <input
+                ref={(el) => {
+                  importInput = el
+                }}
+                type="file"
+                accept="application/json,.json"
+                class="sr-only"
+                aria-label="Import deck JSON"
+                onChange={(e) => {
+                  const file = e.currentTarget.files?.[0]
+                  if (file) onImportFile(file)
+                  e.currentTarget.value = ''
+                }}
+              />
+            </div>
+            <textarea
+              aria-label="Study source text"
+              class="border-border bg-background text-foreground mb-2 min-h-32 w-full rounded-lg border p-3 text-sm"
+              placeholder="Paste notes or text to study, or use the current chat…"
+              value={source()}
+              onInput={(e) => persistDraft(e.currentTarget.value, name())}
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                  e.preventDefault()
+                  if (canGenerate()) void generate()
+                }
+              }}
+            />
+            <div class="flex flex-wrap gap-2">
+              <input
+                aria-label="Deck name"
+                class="border-border bg-background min-w-0 flex-1 rounded-lg border px-3 py-2 text-sm"
+                placeholder="Deck name (optional)"
+                value={name()}
+                onInput={(e) => persistDraft(source(), e.currentTarget.value)}
+              />
+              <button
+                type="button"
+                class={PRIMARY}
+                disabled={!canGenerate()}
+                title={
+                  !hasKey()
+                    ? 'Add an API key to generate'
+                    : !source().trim()
+                      ? 'Paste some text first'
+                      : undefined
+                }
+                onClick={() => void generate()}
+              >
+                {generating() ? 'Generating…' : 'Generate flashcards'}
+              </button>
+              <Show when={generating()}>
                 <button
                   type="button"
                   class={BTN}
-                  onClick={() => void useCurrentChat()}
+                  onClick={() => abort?.abort()}
                 >
-                  Use current chat
+                  Cancel
                 </button>
-                <FilterableModelSelect
-                  label="Study model"
-                  placeholder="Choose model…"
-                  class="border-input bg-background max-w-64 min-w-0 rounded-lg border px-2 py-1.5 text-sm"
-                  value={pick}
-                  options={options}
-                  onChange={setPick}
-                />
-              </div>
-              <textarea
-                aria-label="Study source text"
-                class="border-border bg-background text-foreground mb-2 min-h-32 w-full rounded-lg border p-3 text-sm"
-                placeholder="Paste notes or text to study, or use the current chat…"
-                value={source()}
-                onInput={(e) => setSource(e.currentTarget.value)}
-              />
-              <div class="flex flex-wrap gap-2">
-                <input
-                  aria-label="Deck name"
-                  class="border-border bg-background min-w-0 flex-1 rounded-lg border px-3 py-2 text-sm"
-                  placeholder="Deck name (optional)"
-                  value={name()}
-                  onInput={(e) => setName(e.currentTarget.value)}
-                />
-                <button
-                  type="button"
-                  class={PRIMARY}
-                  disabled={!canGenerate()}
-                  onClick={() => void generate()}
-                >
-                  {generating() ? 'Generating…' : 'Generate flashcards'}
-                </button>
-                <Show when={generating()}>
-                  <button
-                    type="button"
-                    class={BTN}
-                    onClick={() => abort?.abort()}
-                  >
-                    Cancel
-                  </button>
-                </Show>
-              </div>
-              <Show when={error()}>
-                <p class="text-destructive mt-2 text-sm" role="alert">
-                  {error()}
-                </p>
               </Show>
-            </section>
+            </div>
+            <Show when={generating()}>
+              <p
+                class="text-muted-foreground mt-2 text-sm"
+                role="status"
+                aria-live="polite"
+                data-testid="gen-progress"
+              >
+                {genStatus()}
+              </p>
+            </Show>
+            <Show when={importMsg()}>
+              <p class="text-muted-foreground mt-2 text-sm" role="status">
+                {importMsg()}
+              </p>
+            </Show>
+            <Show when={error()}>
+              <p class="text-destructive mt-2 text-sm" role="alert">
+                {error()}
+              </p>
+            </Show>
+          </section>
 
-            <h2 class="text-foreground mb-2 text-lg font-semibold">Decks</h2>
-            <Show
-              when={decks().length > 0}
-              fallback={
-                <p class="text-muted-foreground text-sm">
-                  No decks yet. Generate your first one above.
-                </p>
-              }
-            >
-              <ul class="flex flex-col gap-2">
-                <For each={decks()} keyed={false}>
-                  {(d) => (
+          <h2 class="text-foreground mb-2 text-lg font-semibold">Decks</h2>
+          <Show
+            when={decks().length > 0}
+            fallback={
+              <p class="text-muted-foreground text-sm">
+                No decks yet. Generate your first one above.
+              </p>
+            }
+          >
+            <ul class="flex flex-col gap-2">
+              <For each={decks()} keyed={(d) => d.id}>
+                {(deck) => {
+                  const d = () => deck()
+                  return (
                     <li
                       class="border-border bg-card flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border p-3"
                       data-testid="deck-row"
                     >
-                      <div class="mr-auto min-w-0">
+                      <div class="mr-auto min-w-0 max-w-full">
                         <div class="text-foreground truncate text-sm font-medium">
                           {d().name}
                         </div>
@@ -346,9 +595,18 @@ function Study() {
                         <button
                           type="button"
                           class={PRIMARY}
-                          onClick={() => startReview(d())}
+                          onClick={() => startReview(d(), false)}
                         >
                           Review
+                        </button>
+                        <button
+                          type="button"
+                          class={BTN}
+                          onClick={() =>
+                            setView({ kind: 'browse', deckId: d().id })
+                          }
+                        >
+                          Browse cards
                         </button>
                         <button
                           type="button"
@@ -378,119 +636,43 @@ function Study() {
                         >
                           TSV
                         </button>
-                        <button
-                          type="button"
-                          class={BTN}
-                          aria-label={`Delete ${d().name}`}
-                          onClick={() => remove(d())}
+                        <Show
+                          when={confirmDeleteId() === d().id}
+                          fallback={
+                            <button
+                              type="button"
+                              class={BTN}
+                              aria-label={`Delete ${d().name}`}
+                              onClick={() => setConfirmDeleteId(d().id)}
+                            >
+                              Delete
+                            </button>
+                          }
                         >
-                          Delete
-                        </button>
+                          <button
+                            type="button"
+                            class="border-destructive text-destructive hover:bg-destructive/10 rounded-lg border px-3 py-1.5 text-sm font-medium"
+                            aria-label={`Confirm delete ${d().name}`}
+                            onClick={() => remove(d())}
+                          >
+                            Confirm delete
+                          </button>
+                          <button
+                            type="button"
+                            class={BTN}
+                            onClick={() => setConfirmDeleteId(null)}
+                          >
+                            Cancel
+                          </button>
+                        </Show>
                       </div>
                     </li>
-                  )}
-                </For>
-              </ul>
-            </Show>
-          </>
-        }
-      >
-        {(d) => (
-          <section aria-label={`Review ${d.name}`}>
-            <div class="mb-3 flex items-center gap-3">
-              <button
-                type="button"
-                class={BTN}
-                onClick={() => setReviewId(null)}
-              >
-                Back to decks
-              </button>
-              <span class="text-foreground truncate text-sm font-medium">
-                {d.name}
-              </span>
-              <span
-                class="text-muted-foreground ml-auto text-xs"
-                data-testid="remaining"
-              >
-                {queue().length} left
-              </span>
-            </div>
-            <Show
-              when={current()}
-              keyed
-              fallback={
-                <p
-                  class="border-border bg-card rounded-xl border p-6 text-center text-sm"
-                  role="status"
-                >
-                  All caught up. Nothing else is due in this deck.
-                </p>
-              }
-            >
-              {(c) => (
-                <div class="border-border bg-card rounded-xl border p-4 sm:p-6">
-                  <p class="text-muted-foreground mb-1 text-xs uppercase">
-                    Question
-                  </p>
-                  <p
-                    class="text-foreground mb-4 text-lg break-words"
-                    data-testid="card-q"
-                  >
-                    {c.q}
-                  </p>
-                  <Show
-                    when={flipped()}
-                    fallback={
-                      <button
-                        type="button"
-                        class={PRIMARY}
-                        onClick={() => setFlipped(true)}
-                      >
-                        Show answer
-                      </button>
-                    }
-                  >
-                    <p class="text-muted-foreground mb-1 text-xs uppercase">
-                      Answer
-                    </p>
-                    <p
-                      class="text-foreground mb-4 text-lg break-words"
-                      data-testid="card-a"
-                    >
-                      {c.a}
-                    </p>
-                    <div class="grid grid-cols-3 gap-2">
-                      <button
-                        type="button"
-                        class={BTN}
-                        onClick={() => grade('again')}
-                      >
-                        Again <kbd class="text-muted-foreground text-xs">1</kbd>
-                      </button>
-                      <button
-                        type="button"
-                        class={BTN}
-                        onClick={() => grade('good')}
-                      >
-                        Good <kbd class="text-muted-foreground text-xs">2</kbd>
-                      </button>
-                      <button
-                        type="button"
-                        class={BTN}
-                        onClick={() => grade('easy')}
-                      >
-                        Easy <kbd class="text-muted-foreground text-xs">3</kbd>
-                      </button>
-                    </div>
-                  </Show>
-                  <p class="text-muted-foreground mt-4 text-xs">
-                    Space flips the card. 1, 2, 3 grade it.
-                  </p>
-                </div>
-              )}
-            </Show>
-          </section>
-        )}
+                  )
+                }}
+              </For>
+            </ul>
+          </Show>
+        </>
       </Show>
     </main>
   )

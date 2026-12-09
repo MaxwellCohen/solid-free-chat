@@ -1,4 +1,5 @@
 import { classifyChatError } from './chat-error'
+import type { ChatErrorKind } from './chat-error'
 import { idbAvailable, idbGet, idbSet } from './idb-kv'
 import { pickFrom } from './harness/random'
 import type { Rng } from './harness/random'
@@ -34,11 +35,24 @@ export type GalleryRequest = { system: string; prompt: string }
 export type GalleryRunner = (
   req: GalleryRequest,
   signal: AbortSignal,
+  /** Why nothing is arriving yet (queued, rate limited); '' when moving. */
+  onNote?: (note: string) => void,
 ) => AsyncIterable<string>
 
 export const GALLERY_MAX_ITEMS = 200
 export const GALLERY_MAX_FAILURES = 4
+/**
+ * Rate-limited rounds before giving up. The request pool already retries each
+ * request a few times, so one more wait here is enough.
+ */
+export const GALLERY_MAX_RATE_LIMIT_ROUNDS = 2
 export const GALLERY_CONCURRENCY = 4
+/**
+ * Give up on a picture that has sent nothing for this long. A provider can
+ * hold a request open with keep-alives while the model never starts, which
+ * the request layer cannot tell from a slow answer.
+ */
+export const GALLERY_QUIET_MS = 120_000
 export const GALLERY_MAX_SESSIONS = 40
 /** Slight creativity bump so parallel fresh threads diverge. */
 export const GALLERY_TEMPERATURE = 0.95
@@ -78,6 +92,79 @@ const GALLERY_MOODS = [
 ]
 
 const GALLERY_KEY = 'solid-free-chat-gallery'
+const GALLERY_DRAFT_KEY = 'solid-free-chat-gallery-draft'
+
+export type GalleryDraft = { prompt: string; model: string }
+
+/** Theme typed but not started yet, and the last model picked (browser only). */
+export function loadGalleryDraft(): GalleryDraft {
+  try {
+    const raw: unknown = JSON.parse(
+      localStorage.getItem(GALLERY_DRAFT_KEY) ?? 'null',
+    )
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const d = raw as Partial<GalleryDraft>
+      return {
+        prompt: typeof d.prompt === 'string' ? d.prompt.slice(0, 4000) : '',
+        model: typeof d.model === 'string' ? d.model : '',
+      }
+    }
+  } catch {
+    /* unreadable or no storage */
+  }
+  return { prompt: '', model: '' }
+}
+
+export function saveGalleryDraft(draft: GalleryDraft): void {
+  try {
+    localStorage.setItem(GALLERY_DRAFT_KEY, JSON.stringify(draft))
+  } catch {
+    /* storage unavailable or full */
+  }
+}
+
+/**
+ * What to tell the user when a run gives up. `failures` is how many tries in a
+ * row failed.
+ */
+const KEY_REJECTED =
+  /no auth credentials|invalid (api[- ]?)?key|incorrect api key|unauthori[sz]ed|user not found|authentication/i
+
+/** Like `classifyChatError`, but also spots key errors that carry no status. */
+export function galleryErrorKind(error: unknown): ChatErrorKind {
+  const kind = classifyChatError(error).kind
+  const message = error instanceof Error ? error.message : String(error ?? '')
+  return kind === 'unknown' && KEY_REJECTED.test(message) ? 'auth' : kind
+}
+
+export function galleryErrorText(error: unknown, failures = 1): string {
+  const info = classifyChatError(error)
+  switch (galleryErrorKind(error)) {
+    case 'rate-limit':
+      return 'The model is rate limited right now. Wait a minute and press Start again, or pick another model.'
+    case 'auth':
+      return 'The API key was rejected. Check the key on the chat page, then press Start again.'
+    case 'model-unavailable':
+      return 'This model is not available right now. Pick another model.'
+    case 'timeout':
+      return 'The model stopped responding. Press Start to try again, or pick another model.'
+    case 'credits':
+    case 'busy':
+    case 'network':
+      return info.detail.replace(/,? then retry\.$/, '.')
+    default:
+      if (error instanceof Error && error.message === NO_SVG_MESSAGE) {
+        return failures > 1
+          ? `This model did not return a picture ${failures} times in a row. Try another model.`
+          : 'This model did not return a picture. Try another model.'
+      }
+      return `Drawing failed: ${info.detail.slice(0, 200)}`
+  }
+}
+
+const NO_SVG_MESSAGE = 'Model did not return a complete SVG'
+/** Classified as a timeout by `classifyChatError`. */
+const QUIET_MESSAGE = 'The model stopped responding'
 const GALLERY_LIBRARY_KEY = 'solid-free-chat-gallery-library'
 
 /** First complete <svg>…</svg> in the text, with xmlns ensured; null if none. */
@@ -138,6 +225,24 @@ export function repairPartialSvg(text: string): string | null {
     svg = `<svg xmlns="${SVG_NS}"${svg.slice(4)}`
   }
   return svg.length > MAX_SVG_CHARS ? null : svg
+}
+
+/**
+ * True when a browser can paint the SVG in an <img>: that needs well-formed
+ * XML, and models sometimes write a stray `&`, a repeated attribute or
+ * mismatched tags. Without a DOM parser (tests, server) nothing is rejected.
+ */
+export function isPaintableSvg(svg: string): boolean {
+  if (typeof DOMParser === 'undefined') return true
+  try {
+    const doc = new DOMParser().parseFromString(svg, 'image/svg+xml')
+    return (
+      doc.documentElement.nodeName.toLowerCase() === 'svg' &&
+      doc.getElementsByTagName('parsererror').length === 0
+    )
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -351,6 +456,20 @@ export function upsertGallerySession(
   }
 }
 
+/** Drops threads that were never used (no theme and no pictures). */
+export function pruneEmptySessions(library: GalleryLibrary): GalleryLibrary {
+  const sessions = library.sessions.filter(
+    (s) => s.prompt.trim() || s.items.length > 0,
+  )
+  if (sessions.length === library.sessions.length) return library
+  return {
+    sessions,
+    currentId: sessions.some((s) => s.id === library.currentId)
+      ? library.currentId
+      : null,
+  }
+}
+
 export function deleteGallerySession(
   library: GalleryLibrary,
   id: string,
@@ -448,9 +567,10 @@ export async function runGallery(opts: {
   newId?: () => string
   pauseMs?: number
   concurrency?: number
+  quietMs?: number
   rng?: Rng
   now?: () => number
-}): Promise<{ items: GalleryItem[]; error?: string }> {
+}): Promise<{ items: GalleryItem[]; error?: string; cause?: unknown }> {
   const { signal } = opts
   const sleep = opts.sleep ?? abortableSleep
   const now = opts.now ?? Date.now
@@ -461,6 +581,8 @@ export async function runGallery(opts: {
   let nextN = items.reduce((m, i) => Math.max(m, i.n), 0) + 1
   let failures = 0
   let stopError: string | undefined
+  // The failure behind stopError, so the page can offer a way past it.
+  let stopCause: unknown
   const inFlight = new Map<string, Promise<void>>()
 
   const emit = (next: GalleryItem[]) => {
@@ -472,7 +594,17 @@ export async function runGallery(opts: {
   const patch = (id: string, patch: Partial<GalleryItem>) =>
     emit(items.map((i) => (i.id === id ? { ...i, ...patch } : i)))
 
+  // Why each in-flight picture is waiting (queued, rate limited), if it is.
+  const notes = new Map<string, string>()
   const drawingLabel = () => {
+    // Only when every picture is held up; otherwise drawing is the news.
+    const waiting = items
+      .filter((i) => i.status === 'drawing')
+      .map((i) => notes.get(i.id) ?? '')
+    if (waiting.length > 0 && waiting.every(Boolean)) {
+      // "Rate limited, retrying in 4s…" says more than "Waiting for a slot…".
+      return waiting.find((w) => /retrying/.test(w)) ?? waiting[0]
+    }
     const ns = items
       .filter((i) => i.status === 'drawing')
       .map((i) => i.n)
@@ -485,12 +617,25 @@ export async function runGallery(opts: {
 
   const drawOne = async (id: string, n: number): Promise<void> => {
     let message = ''
+    let lastError: unknown
     let rateLimited = false
+    let fatal = false
+    const failuresAtStart = failures
     // Per-picture abort so we can hang up as soon as </svg> arrives.
     const local = new AbortController()
     const hangUp = () => local.abort()
     if (signal.aborted) local.abort()
     else signal.addEventListener('abort', hangUp, { once: true })
+    let quiet = false
+    let watchdog: ReturnType<typeof setTimeout> | undefined
+    const heard = () => {
+      clearTimeout(watchdog)
+      watchdog = setTimeout(() => {
+        quiet = true
+        local.abort()
+      }, opts.quietMs ?? GALLERY_QUIET_MS)
+    }
+    heard()
     try {
       const req = buildGalleryRequest({
         prompt: opts.prompt,
@@ -502,8 +647,18 @@ export async function runGallery(opts: {
       })
       let text = ''
       let lastPreview = 0
-      for await (const delta of opts.runner(req, local.signal)) {
+      const onNote = (note: string) => {
+        // A queued or retrying request is waiting on purpose, not stuck.
+        heard()
+        if (signal.aborted || (notes.get(id) ?? '') === note) return
+        if (note) notes.set(id, note)
+        else notes.delete(id)
+        if (!stopError) opts.onStatus?.(drawingLabel())
+      }
+      for await (const delta of opts.runner(req, local.signal, onNote)) {
         if (signal.aborted) break
+        heard()
+        notes.delete(id)
         text += delta
         // Done drawing: stop paying for any trailing chatter.
         if (/<\/svg>/i.test(text.slice(-delta.length - 6))) break
@@ -511,7 +666,7 @@ export async function runGallery(opts: {
         if (t - lastPreview < PREVIEW_MIN_MS) continue
         lastPreview = t
         const preview = previewSvg(text)
-        if (preview) {
+        if (preview && isPaintableSvg(preview)) {
           patch(id, {
             svg: preview,
             title: svgTitle(preview) || `Drawing #${n}…`,
@@ -528,7 +683,10 @@ export async function runGallery(opts: {
         const salvaged = repairPartialSvg(text)
         if (salvaged && salvaged.length >= SALVAGE_MIN_CHARS) svg = salvaged
       }
-      if (!svg) throw new Error('Model did not return a complete SVG')
+      // A picture the browser cannot paint would show as a broken image.
+      if (!svg || !isPaintableSvg(svg)) {
+        throw new Error(quiet ? QUIET_MESSAGE : NO_SVG_MESSAGE)
+      }
       patch(id, {
         status: 'done',
         svg,
@@ -536,21 +694,38 @@ export async function runGallery(opts: {
       })
       failures = 0
       return
-    } catch (e) {
+    } catch (caught) {
       emit(without(id))
       if (signal.aborted) return
-      const info = classifyChatError(e)
-      rateLimited = info.kind === 'rate-limit'
-      message = rateLimited ? 'Rate limited' : info.detail
+      // Hanging up on a silent picture surfaces as an abort; say what it was.
+      const e = quiet ? new Error(QUIET_MESSAGE) : caught
+      const kind = galleryErrorKind(e)
+      rateLimited = kind === 'rate-limit'
+      // Retrying cannot fix a rejected key, missing credits or a dead model.
+      fatal =
+        kind === 'auth' || kind === 'credits' || kind === 'model-unavailable'
+      // Pictures drawn in parallel hit the same rate limit together: count
+      // that as one failure, so the run waits and retries instead of giving up.
+      if (!rateLimited || failures === failuresAtStart) failures++
+      message = galleryErrorText(e, failures)
+      lastError = e
     } finally {
+      clearTimeout(watchdog)
+      notes.delete(id)
       signal.removeEventListener('abort', hangUp)
       local.abort()
     }
-    failures++
-    if (failures >= GALLERY_MAX_FAILURES) {
-      stopError = message
+    const limit = rateLimited
+      ? GALLERY_MAX_RATE_LIMIT_ROUNDS
+      : GALLERY_MAX_FAILURES
+    if (fatal || failures >= limit) {
+      if (stopError === undefined) {
+        stopError = message
+        stopCause = lastError
+      }
       return
     }
+    if (stopError) return
     if (rateLimited) {
       const s = Math.min(60, 15 * 2 ** (failures - 1))
       opts.onStatus?.(`Rate limited, retrying in ${s}s…`)
@@ -596,7 +771,13 @@ export async function runGallery(opts: {
   if (signal.aborted) {
     emit(items.filter((i) => i.status === 'done'))
   } else if (inFlight.size > 0) {
+    // Giving up, but pictures already started may still arrive: say so,
+    // rather than "Drawing…" for a run that will not start any more.
+    if (stopError)
+      opts.onStatus?.(
+        `Stopping: finishing ${inFlight.size === 1 ? 'the picture' : `the ${inFlight.size} pictures`} already started…`,
+      )
     await Promise.allSettled([...inFlight.values()])
   }
-  return { items, error: stopError }
+  return { items, error: stopError, cause: stopCause }
 }

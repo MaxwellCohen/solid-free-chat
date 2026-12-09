@@ -26,6 +26,21 @@ export type Deck = {
   cards: Card[]
 }
 
+export type StudyDraft = {
+  source: string
+  name: string
+}
+
+export type StudySession = {
+  deckId: string
+  queue: string[]
+  flipped: boolean
+  /** When true, grades advance the queue without changing SRS scheduling. */
+  practice: boolean
+  /** Original queue length for progress (N of M). */
+  total: number
+}
+
 export const FLASHCARD_SYSTEM_PROMPT =
   'You write study flashcards. Reply ONLY with a JSON array of 5 to 12 objects like [{"q":"question","a":"short answer"}]. Questions must be self-contained; answers under 200 characters. No other text.'
 
@@ -96,6 +111,12 @@ export function parseFlashcards(raw: string): Array<{ q: string; a: string }> {
   return out
 }
 
+/** Rough live count of card objects while the model is still streaming. */
+export function countStreamingCards(partial: string): number {
+  const matches = partial.match(/"q"\s*:/gi)
+  return matches ? matches.length : 0
+}
+
 let counter = 0
 const uid = (prefix: string) =>
   `${prefix}-${Date.now().toString(36)}-${(counter++).toString(36)}-${Math.random().toString(36).slice(2, 6)}`
@@ -152,6 +173,63 @@ export const dueCards = (deck: Deck, now = Date.now()) =>
 export const dueCount = (deck: Deck, now = Date.now()) =>
   dueCards(deck, now).length
 
+/** Earliest future due time, or null when every card is already due / empty. */
+export function nextDueAt(deck: Deck, now = Date.now()): number | null {
+  let soonest: number | null = null
+  for (const c of deck.cards) {
+    if (c.due <= now) continue
+    if (soonest === null || c.due < soonest) soonest = c.due
+  }
+  return soonest
+}
+
+export function formatDueIn(due: number, now = Date.now()): string {
+  const ms = Math.max(0, due - now)
+  const mins = Math.round(ms / 60_000)
+  if (mins < 1) return 'less than a minute'
+  if (mins < 60) return `${mins} min`
+  const hours = Math.round(mins / 60)
+  if (hours < 48) return `${hours} hour${hours === 1 ? '' : 's'}`
+  const days = Math.round(hours / 24)
+  return `${days} day${days === 1 ? '' : 's'}`
+}
+
+export function renameDeck(deck: Deck, name: string): Deck {
+  return { ...deck, name: name.trim().slice(0, 80) || 'Untitled deck' }
+}
+
+export function updateCard(
+  deck: Deck,
+  cardId: string,
+  patch: { q?: string; a?: string },
+): Deck {
+  return {
+    ...deck,
+    cards: deck.cards.map((c) => {
+      if (c.id !== cardId) return c
+      return {
+        ...c,
+        q: patch.q !== undefined ? clip(patch.q) : c.q,
+        a: patch.a !== undefined ? clip(patch.a) : c.a,
+      }
+    }),
+  }
+}
+
+export function deleteCard(deck: Deck, cardId: string): Deck {
+  return { ...deck, cards: deck.cards.filter((c) => c.id !== cardId) }
+}
+
+export function addCard(
+  deck: Deck,
+  q: string,
+  a: string,
+  now = Date.now(),
+): Deck {
+  const card = newCard(clip(q) || 'New question', clip(a) || 'New answer', now)
+  return { ...deck, cards: [...deck.cards, card] }
+}
+
 export function deckToJson(deck: Deck): string {
   return JSON.stringify(
     { name: deck.name, cards: deck.cards.map(({ q, a }) => ({ q, a })) },
@@ -166,7 +244,33 @@ export function deckToTsv(deck: Deck): string {
   return deck.cards.map((c) => `${flat(c.q)}\t${flat(c.a)}`).join('\n') + '\n'
 }
 
+/** Parse a deck export (or bare card array) for import. */
+export function parseDeckImport(
+  raw: string,
+): { name: string; cards: Array<{ q: string; a: string }> } | null {
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (Array.isArray(parsed)) {
+      const cards = parseFlashcards(JSON.stringify(parsed))
+      return cards.length ? { name: 'Imported deck', cards } : null
+    }
+    if (!parsed || typeof parsed !== 'object') return null
+    const o = parsed as Record<string, unknown>
+    const name = typeof o.name === 'string' ? o.name : 'Imported deck'
+    const cards = Array.isArray(o.cards)
+      ? parseFlashcards(JSON.stringify(o.cards))
+      : []
+    if (cards.length === 0) return null
+    return { name, cards }
+  } catch {
+    const cards = parseFlashcards(raw)
+    return cards.length ? { name: 'Imported deck', cards } : null
+  }
+}
+
 const KEY = 'solid-free-chat-study-decks'
+const DRAFT_KEY = 'solid-free-chat-study-draft'
+const SESSION_KEY = 'solid-free-chat-study-session'
 
 function sanitizeCard(v: unknown): Card | null {
   if (!v || typeof v !== 'object') return null
@@ -221,6 +325,87 @@ export function saveDecks(
 ) {
   try {
     storage.setItem(KEY, JSON.stringify(decks))
+  } catch {
+    /* quota / unavailable */
+  }
+}
+
+export function loadStudyDraft(
+  storage: Pick<Storage, 'getItem'> = localStorage,
+): StudyDraft {
+  try {
+    const raw = storage.getItem(DRAFT_KEY)
+    if (!raw) return { source: '', name: '' }
+    const v: unknown = JSON.parse(raw)
+    if (!v || typeof v !== 'object') return { source: '', name: '' }
+    const o = v as Record<string, unknown>
+    return {
+      source:
+        typeof o.source === 'string' ? o.source.slice(0, MAX_SOURCE_CHARS) : '',
+      name: typeof o.name === 'string' ? o.name.slice(0, 80) : '',
+    }
+  } catch {
+    return { source: '', name: '' }
+  }
+}
+
+export function saveStudyDraft(
+  draft: StudyDraft,
+  storage: Pick<Storage, 'setItem' | 'removeItem'> = localStorage,
+) {
+  try {
+    if (!draft.source.trim() && !draft.name.trim()) {
+      storage.removeItem(DRAFT_KEY)
+      return
+    }
+    storage.setItem(
+      DRAFT_KEY,
+      JSON.stringify({
+        source: draft.source.slice(0, MAX_SOURCE_CHARS),
+        name: draft.name.slice(0, 80),
+      }),
+    )
+  } catch {
+    /* quota / unavailable */
+  }
+}
+
+export function loadStudySession(
+  storage: Pick<Storage, 'getItem'> = sessionStorage,
+): StudySession | null {
+  try {
+    const raw = storage.getItem(SESSION_KEY)
+    if (!raw) return null
+    const v: unknown = JSON.parse(raw)
+    if (!v || typeof v !== 'object') return null
+    const o = v as Record<string, unknown>
+    if (typeof o.deckId !== 'string' || !Array.isArray(o.queue)) return null
+    const queue = o.queue.filter((id): id is string => typeof id === 'string')
+    return {
+      deckId: o.deckId,
+      queue,
+      flipped: o.flipped === true,
+      practice: o.practice === true,
+      total:
+        typeof o.total === 'number' && Number.isFinite(o.total)
+          ? Math.max(queue.length, Math.floor(o.total))
+          : queue.length,
+    }
+  } catch {
+    return null
+  }
+}
+
+export function saveStudySession(
+  session: StudySession | null,
+  storage: Pick<Storage, 'setItem' | 'removeItem'> = sessionStorage,
+) {
+  try {
+    if (!session || session.queue.length === 0) {
+      storage.removeItem(SESSION_KEY)
+      return
+    }
+    storage.setItem(SESSION_KEY, JSON.stringify(session))
   } catch {
     /* quota / unavailable */
   }

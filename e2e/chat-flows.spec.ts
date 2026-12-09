@@ -172,6 +172,121 @@ test('per-chat max tokens and temperature reach the request body', async ({
   expect(limit).toBe(321)
 })
 
+test('a failed compact shows a short, friendly error', async ({ page }) => {
+  await open(page, seedState(true))
+  await expect(page.getByText(/^msg0 /)).toBeVisible()
+  // Registered last, so it wins over the default mock.
+  await page.route('**/chat/completions', (route) =>
+    route.fulfill({
+      status: 429,
+      headers: {
+        ...CORS,
+        'content-type': 'application/json',
+        'access-control-expose-headers': 'retry-after',
+        'retry-after': '120',
+      },
+      body: JSON.stringify({
+        error: {
+          message:
+            'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. * Quota exceeded for metric: generativelanguage.googleapis.com/g.',
+          code: 429,
+        },
+      }),
+    }),
+  )
+  await page.getByRole('button', { name: 'Compact chat' }).click()
+  const alert = page.getByRole('alert').filter({ hasText: 'Compact failed' })
+  await expect(alert).toBeVisible({ timeout: 20_000 })
+  await expect(alert).not.toContainText('aistudio')
+  await expect(alert).not.toContainText('googleapis')
+  if (process.env.EVIDENCE_DIR) {
+    await page.screenshot({
+      path: `${process.env.EVIDENCE_DIR}/chat-07-compact-friendly-error.png`,
+    })
+  }
+  // The chat is untouched and can be compacted again.
+  await expect(page.getByText(/^msg0 /)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Compact chat' })).toBeEnabled()
+})
+
+test('a chat too big for a free model says so instead of "wait and retry"', async ({
+  page,
+}) => {
+  await open(page, seedState(true))
+  await expect(page.getByText(/^msg0 /)).toBeVisible()
+  let calls = 0
+  // The refusal OpenRouter really sent for a 230k-token compact on Gemma.
+  await page.route('**/chat/completions', (route) => {
+    calls++
+    return route.fulfill({
+      status: 429,
+      headers: { ...CORS, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        error: {
+          message: 'Provider returned error',
+          code: 429,
+          metadata: {
+            raw: JSON.stringify({
+              error: {
+                code: 429,
+                message:
+                  'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_input_token_count, limit: 16000, model: gemma-4-31b, description: Generate content input tokens per minute limit exceeded on Free Tier.',
+              },
+            }),
+          },
+        },
+      }),
+    })
+  })
+  await page.getByRole('button', { name: 'Compact chat' }).click()
+  const alert = page.getByRole('alert').filter({ hasText: 'Compact failed' })
+  await expect(alert).toContainText('Too much text for this model', {
+    timeout: 20_000,
+  })
+  await expect(alert).toContainText('waiting will not help')
+  await expect(alert).not.toContainText('googleapis')
+  // Asked once: waiting cannot fix this, so it is not retried.
+  expect(calls).toBe(1)
+  if (process.env.EVIDENCE_DIR)
+    await page.screenshot({
+      path: `${process.env.EVIDENCE_DIR}/chat-13-too-much-text-for-model.png`,
+    })
+})
+
+test('a rate-limited compact says why it is waiting, then finishes', async ({
+  page,
+}) => {
+  await open(page, seedState(true))
+  await expect(page.getByText(/^msg0 /)).toBeVisible()
+  let refused = false
+  await page.route('**/chat/completions', (route) => {
+    if (refused) return route.fallback()
+    refused = true
+    return route.fulfill({
+      status: 429,
+      headers: {
+        ...CORS,
+        'content-type': 'application/json',
+        'access-control-expose-headers': 'retry-after',
+        'retry-after': '3',
+      },
+      body: JSON.stringify({ error: { message: 'Rate limited', code: 429 } }),
+    })
+  })
+  await page.getByRole('button', { name: 'Compact chat' }).click()
+  const meter = page.getByTestId('context-meter')
+  await expect(meter.getByRole('status')).toContainText('Rate limited')
+  if (process.env.EVIDENCE_DIR) {
+    await page.screenshot({
+      path: `${process.env.EVIDENCE_DIR}/chat-11-compact-waiting-note.png`,
+    })
+  }
+  await expect(page.getByText('E2E summary bullet')).toBeVisible({
+    timeout: 20_000,
+  })
+  await expect(meter.getByRole('status')).toHaveCount(0)
+})
+
 test('compact chat summarizes, replaces messages, and undo restores', async ({
   page,
 }) => {
@@ -413,4 +528,191 @@ test('display font size applies to messages and persists', async ({ page }) => {
     'font-size',
     '19px',
   )
+})
+
+test('a reply that breaks off with "busy" is asked for again by itself', async ({
+  page,
+}) => {
+  await open(page, seedState())
+  await setFollowUps(page, false)
+  // The shape OpenRouter documents for an error part-way through a stream.
+  const part = (extra: object) =>
+    `data: ${JSON.stringify({
+      id: 'gen-e2e',
+      object: 'chat.completion.chunk',
+      created: 1,
+      model: MODEL,
+      ...extra,
+    })}\n\n`
+  const brokenOff =
+    part({
+      choices: [
+        {
+          index: 0,
+          delta: { role: 'assistant', content: 'Half an ans' },
+          finish_reason: null,
+        },
+      ],
+    }) +
+    part({
+      error: { code: 503, message: 'The model is overloaded. Try later.' },
+      choices: [{ index: 0, delta: { content: '' }, finish_reason: 'error' }],
+    }) +
+    'data: [DONE]\n\n'
+  let chats = 0
+  await page.route('**/chat/completions', (route) => {
+    if (route.request().method() !== 'POST' || ++chats > 1)
+      return route.fallback()
+    return route.fulfill({
+      status: 200,
+      headers: { ...CORS, 'content-type': 'text/event-stream' },
+      body: brokenOff,
+    })
+  })
+  await send(page, 'hi')
+  const alert = page.getByRole('alert')
+  await expect(alert).toContainText('Model is busy', { timeout: 20_000 })
+  await expect(page.getByTestId('chat-auto-retry')).toContainText(
+    /Asking again in \ds/,
+  )
+  if (process.env.EVIDENCE_DIR)
+    await page.screenshot({
+      path: `${process.env.EVIDENCE_DIR}/chat-12-broken-reply-asking-again.png`,
+    })
+  await expect(page.getByText('Mocked streamed reply')).toBeVisible({
+    timeout: 20_000,
+  })
+  await expect(alert).toHaveCount(0)
+  await expect(page.getByText('Half an ans')).toHaveCount(0)
+  // One question, one answer: the broken reply was replaced, not kept beside it.
+  await expect(page.locator('.chat-bubble')).toHaveCount(2)
+  expect(chats).toBe(2)
+  if (process.env.EVIDENCE_DIR)
+    await page.screenshot({
+      path: `${process.env.EVIDENCE_DIR}/chat-12-broken-reply-recovered.png`,
+    })
+})
+
+test('a reply that keeps breaking off is retried once, then left with Retry', async ({
+  page,
+}) => {
+  await open(page, seedState())
+  await setFollowUps(page, false)
+  let chats = 0
+  await page.route('**/chat/completions', (route) => {
+    if (route.request().method() !== 'POST') return route.fallback()
+    chats++
+    return route.fulfill({
+      status: 200,
+      headers: { ...CORS, 'content-type': 'text/event-stream' },
+      body:
+        `data: ${JSON.stringify({
+          id: 'gen-e2e',
+          object: 'chat.completion.chunk',
+          created: 1,
+          model: MODEL,
+          choices: [
+            {
+              index: 0,
+              delta: { role: 'assistant', content: 'Half an ans' },
+              finish_reason: null,
+            },
+          ],
+        })}\n\n` +
+        `data: ${JSON.stringify({
+          id: 'gen-e2e',
+          object: 'chat.completion.chunk',
+          created: 1,
+          model: MODEL,
+          error: { code: 503, message: 'The model is overloaded.' },
+          choices: [
+            { index: 0, delta: { content: '' }, finish_reason: 'error' },
+          ],
+        })}\n\n` +
+        'data: [DONE]\n\n',
+    })
+  })
+  await send(page, 'hi')
+  const alert = page.getByRole('alert')
+  await expect(page.getByTestId('chat-auto-retry')).toBeVisible({
+    timeout: 20_000,
+  })
+  await expect.poll(() => chats, { timeout: 20_000 }).toBe(2)
+  await expect(alert.getByRole('button', { name: 'Retry' })).toBeEnabled({
+    timeout: 20_000,
+  })
+  await expect(page.getByTestId('chat-auto-retry')).toHaveCount(0)
+  await page.waitForTimeout(7_000)
+  expect(chats).toBe(2)
+})
+
+test('a busy model offers the free router, which answers the same message', async ({
+  page,
+}) => {
+  await open(page, seedState())
+  await setFollowUps(page, false)
+  const BACKUP = 'openrouter/free'
+  const asked: string[] = []
+  await page.route('**/chat/completions', (route) => {
+    if (route.request().method() !== 'POST') return route.fallback()
+    const model = String(
+      (JSON.parse(route.request().postData() ?? '{}') as ChatBody).model,
+    )
+    asked.push(model)
+    const chunk = (extra: object) =>
+      `data: ${JSON.stringify({
+        id: 'gen-e2e',
+        object: 'chat.completion.chunk',
+        created: 1,
+        model,
+        ...extra,
+      })}\n\n`
+    return route.fulfill({
+      status: 200,
+      headers: { ...CORS, 'content-type': 'text/event-stream' },
+      body:
+        model === BACKUP
+          ? sse('Answer from another model')
+          : chunk({
+              choices: [
+                {
+                  index: 0,
+                  delta: { role: 'assistant', content: 'Half an ans' },
+                  finish_reason: null,
+                },
+              ],
+            }) +
+            chunk({
+              error: { code: 503, message: 'The model is overloaded.' },
+              choices: [
+                { index: 0, delta: { content: '' }, finish_reason: 'error' },
+              ],
+            }) +
+            'data: [DONE]\n\n',
+    })
+  })
+  await send(page, 'hi')
+  const other = page.getByTestId('chat-try-other-model')
+  await expect(other).toHaveText('Try Free Models Router', { timeout: 20_000 })
+  // The app first asks the same model once more by itself.
+  await expect.poll(() => asked.length, { timeout: 20_000 }).toBe(2)
+  await expect(other).toBeEnabled({ timeout: 20_000 })
+  await expect(page.getByTestId('chat-auto-retry')).toHaveCount(0)
+  if (process.env.EVIDENCE_DIR)
+    await page.screenshot({
+      path: `${process.env.EVIDENCE_DIR}/chat-14-busy-offers-other-model.png`,
+    })
+  await other.click()
+  await expect(page.getByText('Answer from another model').first()).toBeVisible(
+    { timeout: 20_000 },
+  )
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  expect(asked.at(-1)).toBe(BACKUP)
+  await expect(page.getByRole('log', { name: 'Conversation' })).toContainText(
+    'hi',
+  )
+  if (process.env.EVIDENCE_DIR)
+    await page.screenshot({
+      path: `${process.env.EVIDENCE_DIR}/chat-14-other-model-answered.png`,
+    })
 })

@@ -1,16 +1,21 @@
-import { Link, createFileRoute } from '@tanstack/solid-router'
+import { createFileRoute } from '@tanstack/solid-router'
 import { For, Show, createSignal, onCleanup, onSettled } from 'solid-js'
 
 import { classifyChatError } from '../lib/chat-error'
+import { FREE_MODELS_ROUTER_ID } from '../lib/chat-models'
 import type { ChatModelOption } from '../lib/chat-models'
 import {
   GALLERY_MAX_TOKENS,
   GALLERY_TEMPERATURE,
   createGallerySession,
   deleteGallerySession,
+  galleryErrorText,
   gallerySessionTitle,
+  loadGalleryDraft,
   loadGalleryLibrary,
+  pruneEmptySessions,
   runGallery,
+  saveGalleryDraft,
   saveGalleryLibrary,
   svgDataUrl,
   upsertGallerySession,
@@ -21,13 +26,18 @@ import type {
   GalleryRunner,
   GallerySession,
 } from '../lib/gallery'
-import { runAgent } from '../lib/harness/run-agent-lazy'
+import { routerFallbackFor, streamModel } from '../lib/model-run'
 import { loadAllModelOptions } from '../lib/model-options'
-import { loadStoredApiKey } from '../lib/openrouter-key-storage'
+import { hasAnyApiKey } from '../lib/connect-request'
+import { formatRelativeTime } from '../lib/relative-time'
+import { ApiKeyNotice } from '../components/ApiKeyNotice'
 import { FilterableModelSelect } from '../components/FilterableModelSelect'
+import { UndoToast, createUndo } from '../components/UndoToast'
+import { Trash } from '../components/icons'
 
 export const Route = createFileRoute('/gallery')({
   component: Gallery,
+  head: () => ({ meta: [{ title: 'Gallery · Solid Free Chat' }] }),
 })
 
 const encode = (providerId: string, modelId: string) =>
@@ -52,31 +62,28 @@ const reasoningRejected = new Set<string>()
 
 function makeRunner(providerId: string, modelId: string): GalleryRunner {
   const key = encode(providerId, modelId)
-  return async function* (req, signal) {
-    const apiKey = loadStoredApiKey(providerId).key.trim()
+  return async function* (req, signal, onNote) {
+    // Each picture is a fresh one-shot thread (no prior turns).
     const stream = (extra?: Record<string, unknown>) =>
-      // Each picture is a fresh one-shot thread (no prior turns).
-      runAgent({
-        apiKey,
-        providerId,
-        model: modelId,
+      streamModel({
+        target: { providerId, modelId },
+        prompt: req.prompt,
         systemPrompt: req.system,
-        messages: [{ role: 'user', content: req.prompt }],
         temperature: GALLERY_TEMPERATURE,
         maxTokens: GALLERY_MAX_TOKENS,
         extraModelOptions: extra,
-        abortSignal: signal,
+        signal,
+        onNote,
       })
     const extra = reasoningRejected.has(key)
       ? undefined
       : noReasoningOptions(providerId)
     let sawText = false
     try {
-      for await (const chunk of stream(extra)) {
-        if (chunk.type === 'TEXT_MESSAGE_CONTENT') {
-          sawText = true
-          yield chunk.delta
-        } else if (chunk.type === 'RUN_ERROR') throw new Error(chunk.message)
+      for await (const ev of stream(extra)) {
+        if (ev.type !== 'text') continue
+        sawText = true
+        yield ev.delta
       }
       return
     } catch (e) {
@@ -88,9 +95,8 @@ function makeRunner(providerId: string, modelId: string): GalleryRunner {
       }
       reasoningRejected.add(key)
     }
-    for await (const chunk of stream()) {
-      if (chunk.type === 'TEXT_MESSAGE_CONTENT') yield chunk.delta
-      else if (chunk.type === 'RUN_ERROR') throw new Error(chunk.message)
+    for await (const ev of stream()) {
+      if (ev.type === 'text') yield ev.delta
     }
   }
 }
@@ -116,56 +122,94 @@ function downloadSvg(item: GalleryItem) {
 }
 
 const smallBtn =
-  'border-border text-foreground hover:bg-muted min-h-9 flex-1 rounded-md border px-2 text-xs'
+  'border-border text-foreground hover:bg-muted min-h-9 min-w-0 flex-1 truncate rounded-md border px-1 text-xs'
+
+const iconBtn =
+  'border-border text-muted-foreground hover:bg-muted hover:text-foreground inline-flex min-h-9 min-w-9 shrink-0 items-center justify-center rounded-md border'
 
 const navBtn =
-  'border-border text-foreground hover:bg-muted min-h-10 rounded-lg border px-4 text-sm font-medium aria-disabled:opacity-40'
+  'border-border text-foreground hover:bg-muted min-h-10 rounded-lg border px-4 text-sm font-medium aria-disabled:cursor-not-allowed aria-disabled:opacity-40 aria-disabled:hover:bg-transparent'
+
+const ctlBtn =
+  'border-border text-foreground hover:bg-muted min-h-10 rounded-lg border px-4 text-sm font-medium disabled:opacity-50 disabled:hover:bg-transparent'
+
+const plural = (n: number) => `${n} ${n === 1 ? 'picture' : 'pictures'}`
+
+const EMPTY_LIBRARY: GalleryLibrary = { sessions: [], currentId: null }
 
 function Gallery() {
   const [options, setOptions] = createSignal<ChatModelOption[]>([])
   const [model, setModel] = createSignal('')
   const [prompt, setPrompt] = createSignal('')
   const [items, setItems] = createSignal<GalleryItem[]>([])
-  const [library, setLibrary] = createSignal<GalleryLibrary>({
-    sessions: [],
-    currentId: null,
-  })
+  const [library, setLibrary] = createSignal<GalleryLibrary>(EMPTY_LIBRARY)
   const [running, setRunning] = createSignal(false)
   const [status, setStatus] = createSignal('')
+  const [notice, setNotice] = createSignal('')
   const [error, setError] = createSignal('')
   const [hasKey, setHasKey] = createSignal(true)
   const [viewingId, setViewingId] = createSignal<string | null>(null)
-  const [copied, setCopied] = createSignal('')
+  const [copied, setCopied] = createSignal<{ id: string; ok: boolean } | null>(
+    null,
+  )
   const [ready, setReady] = createSignal(false)
+  const undo = createUndo()
   let abort: AbortController | undefined
   let dialog: HTMLDialogElement | undefined
+  let promptBox: HTMLTextAreaElement | undefined
   let persistTimer: ReturnType<typeof setTimeout> | undefined
+  let unsaved: GalleryLibrary | undefined
+
+  const save = (next: GalleryLibrary, debounce = false) => {
+    clearTimeout(persistTimer)
+    if (!debounce) {
+      unsaved = undefined
+      void saveGalleryLibrary(next)
+      return
+    }
+    unsaved = next
+    persistTimer = setTimeout(() => {
+      unsaved = undefined
+      void saveGalleryLibrary(next)
+    }, 200)
+  }
 
   const currentSession = (): GallerySession | undefined => {
     const lib = library()
     return lib.sessions.find((s) => s.id === lib.currentId)
   }
 
+  const writePrompt = (value: string) => {
+    setPrompt(value)
+    saveGalleryDraft({ prompt: value, model: model() })
+  }
+  // After a run gave up on a busy or limited model: offer the router.
+  const [routerOffer, setRouterOffer] = createSignal(false)
+  const writeModel = (value: string) => {
+    setRouterOffer(false)
+    setModel(value)
+    saveGalleryDraft({ prompt: prompt(), model: value })
+  }
+
   const persist = (nextItems: GalleryItem[], nextPrompt = prompt()) => {
     const lib = library()
     const existing = lib.sessions.find((s) => s.id === lib.currentId)
     const theme = nextPrompt.trim() || existing?.prompt || ''
+    const done = nextItems.filter((i) => i.status === 'done')
+    // Nothing worth a thread yet.
+    if (!existing && !theme && done.length === 0) return
     const session = existing
       ? {
           ...existing,
           prompt: theme,
           title: gallerySessionTitle(theme),
-          items: nextItems.filter((i) => i.status === 'done'),
+          items: done,
           updatedAt: Date.now(),
         }
-      : {
-          ...createGallerySession(theme),
-          items: nextItems.filter((i) => i.status === 'done'),
-        }
+      : { ...createGallerySession(theme), items: done }
     const next = upsertGallerySession(lib, session)
     setLibrary(next)
-    clearTimeout(persistTimer)
-    persistTimer = setTimeout(() => void saveGalleryLibrary(next), 200)
+    save(next, true)
   }
 
   const update = (next: GalleryItem[]) => {
@@ -173,76 +217,99 @@ function Gallery() {
     persist(next)
   }
 
+  /** Puts the page back exactly as it was before a destructive action. */
+  const offerUndo = (message: string) => {
+    const snapshot = { library: library(), items: items(), prompt: prompt() }
+    undo.offer(message, () => {
+      if (running()) return
+      setLibrary(snapshot.library)
+      setItems(snapshot.items)
+      writePrompt(snapshot.prompt)
+      save(snapshot.library)
+      setNotice('Restored.')
+    })
+  }
+
+  const show = (next: GalleryLibrary) => {
+    setLibrary(next)
+    const cur = next.sessions.find((s) => s.id === next.currentId)
+    setItems(cur?.items ?? [])
+    writePrompt(cur?.prompt ?? '')
+    setError('')
+    setNotice('')
+    save(next)
+  }
+
   const selectSession = (id: string) => {
     if (running()) return
     const lib = library()
-    const session = lib.sessions.find((s) => s.id === id)
-    if (!session) return
-    const next = { ...lib, currentId: id }
-    setLibrary(next)
-    setItems(session.items)
-    setPrompt(session.prompt)
-    setError('')
-    void saveGalleryLibrary(next)
+    if (!lib.sessions.some((s) => s.id === id)) return
+    show({ ...lib, currentId: id })
   }
 
   const newGallery = () => {
     if (running()) return
-    const session = createGallerySession('')
-    const next = upsertGallerySession(library(), session)
-    setLibrary(next)
-    setItems([])
-    setPrompt('')
-    setError('')
-    void saveGalleryLibrary(next)
+    // The thread itself is created on Start, so no empty rows pile up.
+    show({ ...pruneEmptySessions(library()), currentId: null })
+    promptBox?.focus()
   }
 
-  const removeSession = (id: string) => {
+  const removeSession = (session: GallerySession) => {
     if (running()) return
-    if (!window.confirm('Delete this gallery thread?')) return
-    const next = deleteGallerySession(library(), id)
-    setLibrary(next)
-    const cur = next.sessions.find((s) => s.id === next.currentId)
-    setItems(cur?.items ?? [])
-    setPrompt(cur?.prompt ?? '')
+    offerUndo(`Deleted “${session.title}”.`)
+    show(deleteGallerySession(library(), session.id))
+  }
+
+  const clearPictures = () => {
+    if (running() || items().length === 0) return
+    offerUndo(`Cleared ${plural(items().length)}.`)
+    update([])
     setError('')
-    void saveGalleryLibrary(next)
+    setNotice('')
+  }
+
+  const removePicture = (item: GalleryItem) => {
+    if (running()) return
+    if (dialog?.open) dialog.close()
+    offerUndo(`Deleted “${item.title}”.`)
+    update(items().filter((i) => i.id !== item.id))
   }
 
   onSettled(() => {
+    const draft = loadGalleryDraft()
+    if (draft.model) setModel(draft.model)
     void loadGalleryLibrary().then((lib) => {
-      let next = lib
-      if (!next.currentId) {
-        const session = createGallerySession('')
-        next = upsertGallerySession(next, session)
-        void saveGalleryLibrary(next)
-      }
+      const next = pruneEmptySessions(lib)
+      if (next !== lib) void saveGalleryLibrary(next)
       setLibrary(next)
       const cur = next.sessions.find((s) => s.id === next.currentId)
       setItems(cur?.items ?? [])
-      setPrompt(cur?.prompt ?? '')
+      // A theme typed last time (even if never started) wins over the saved one.
+      setPrompt(draft.prompt || cur?.prompt || '')
       setReady(true)
     })
-    setHasKey(!!loadStoredApiKey('openrouter').key.trim())
+    setHasKey(hasAnyApiKey())
     void loadAllModelOptions().then((r) => {
       setOptions(r.options)
-      setHasKey(
-        !!loadStoredApiKey('openrouter').key.trim() ||
-          r.options.some(
-            (o) => !!loadStoredApiKey(o.providerId ?? 'openrouter').key.trim(),
-          ) ||
-          r.options.length > 0,
+      setHasKey(hasAnyApiKey())
+      const values = r.options.map((o) =>
+        encode(o.providerId ?? 'openrouter', o.id),
       )
-      setModel((m) =>
-        m || !r.options[0]
-          ? m
-          : encode(r.options[0].providerId ?? 'openrouter', r.options[0].id),
-      )
+      setModel((m) => (m && values.includes(m) ? m : (values[0] ?? '')))
     })
+  })
+  const flush = () => {
+    if (unsaved) save(unsaved)
+  }
+  onSettled(() => {
+    window.addEventListener('pagehide', flush)
+    return () => window.removeEventListener('pagehide', flush)
   })
   onCleanup(() => {
     abort?.abort()
     clearTimeout(persistTimer)
+    // Leaving inside the debounce window must not drop the last pictures.
+    if (unsaved) void saveGalleryLibrary(unsaved)
   })
 
   const decoded = () => {
@@ -255,13 +322,29 @@ function Gallery() {
   const canStart = () =>
     ready() && !running() && !!prompt().trim() && !!decoded() && hasKey()
   const doneCount = () => items().filter((i) => i.status === 'done').length
+  /** Start on a thread that already has pictures of this theme adds to it. */
+  const continues = () => {
+    const cur = currentSession()
+    return doneCount() > 0 && (!cur?.prompt || cur.prompt === prompt().trim())
+  }
+  const hint = () => {
+    if (running()) return 'Drawing until you press Stop.'
+    if (!hasKey()) return ''
+    if (!prompt().trim()) return 'Type a theme to start.'
+    if (!decoded()) return 'Choose a model to start.'
+    if (doneCount() > 0 && !continues())
+      return 'New theme: Start opens a new thread. Ctrl+Enter also starts.'
+    return 'Draws four pictures at a time until you press Stop. Ctrl+Enter also starts.'
+  }
 
-  const start = async () => {
-    const d = decoded()
+  /** `pick` draws with that model now (a just-picked one is not read back yet). */
+  const start = async (pick?: { providerId: string; modelId: string }) => {
+    const d = pick ?? decoded()
     if (!canStart() || !d) return
     abort?.abort()
     const ac = new AbortController()
     abort = ac
+    undo.dismiss()
     const theme = prompt().trim()
     const cur = currentSession()
     let baseItems = items()
@@ -272,12 +355,14 @@ function Gallery() {
       setLibrary(next)
       baseItems = []
       setItems([])
-      void saveGalleryLibrary(next)
+      save(next)
     } else {
       persist(baseItems, theme)
     }
     setRunning(true)
     setError('')
+    setRouterOffer(false)
+    setNotice('')
     setStatus('Starting…')
     try {
       const res = await runGallery({
@@ -288,21 +373,35 @@ function Gallery() {
         onUpdate: update,
         onStatus: setStatus,
       })
-      if (res.error) setError(res.error)
+      if (res.error) {
+        setError(res.error)
+        setRouterOffer(routerFallbackFor(res.cause, d) !== null)
+      } else if (ac.signal.aborted) setNotice('Stopped.')
+    } catch (e) {
+      // Never end a run in silence: no pictures and no reason is the worst case.
+      update(items().filter((i) => i.status === 'done'))
+      setError(galleryErrorText(e))
     } finally {
       setRunning(false)
       setStatus('')
+      // Write now: a reload right after Stop must not lose the last pictures.
+      if (unsaved) save(unsaved)
     }
   }
 
   const copy = async (item: GalleryItem) => {
+    let ok = true
     try {
       await navigator.clipboard.writeText(item.svg)
-      setCopied(item.id)
-      setTimeout(() => setCopied((c) => (c === item.id ? '' : c)), 1500)
     } catch {
-      /* clipboard unavailable */
+      ok = false
     }
+    setCopied({ id: item.id, ok })
+    setTimeout(() => setCopied((c) => (c?.id === item.id ? null : c)), 1500)
+  }
+  const copyLabel = (item: GalleryItem, idle: string) => {
+    const c = copied()
+    return c?.id === item.id ? (c.ok ? 'Copied' : 'Copy failed') : idle
   }
 
   const pictures = () => items().filter((i) => i.status === 'done')
@@ -326,30 +425,23 @@ function Gallery() {
         Endless gallery
       </h1>
       <p class="text-muted-foreground mb-4 text-sm">
-        Each Start is a fresh thread: several pictures draw in parallel with
-        random twists. Past threads stay on this device.
+        Type a theme and a model draws picture after picture, each with a random
+        twist, until you press Stop. Pictures are saved on this device.
       </p>
 
       <Show when={!hasKey()}>
-        <p
-          class="border-border bg-card mb-4 rounded-xl border p-4 text-sm"
-          role="status"
-        >
-          Add an API key to start the gallery.{' '}
-          <Link to="/" class="text-primary underline-offset-4 hover:underline">
-            Connect OpenRouter in chat
-          </Link>
-        </p>
+        <ApiKeyNotice action="start the gallery" />
       </Show>
 
       <section class="mb-6 space-y-3" aria-label="Gallery setup">
         <textarea
+          ref={(el) => (promptBox = el)}
           aria-label="Gallery prompt"
           class="border-border bg-card text-foreground min-h-20 w-full rounded-xl border p-3 text-sm"
           placeholder="A theme, e.g. lighthouses in a storm…"
           value={prompt()}
           disabled={running()}
-          onInput={(e) => setPrompt(e.currentTarget.value)}
+          onInput={(e) => writePrompt(e.currentTarget.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
               e.preventDefault()
@@ -361,62 +453,70 @@ function Gallery() {
           <FilterableModelSelect
             label="Gallery model"
             placeholder="Choose model…"
-            class="border-input bg-background w-full min-w-0 rounded-lg border px-2 py-2 text-sm sm:w-auto sm:max-w-full"
-            wrapperClass="flex min-w-0 flex-1 items-center gap-1.5 sm:flex-none"
+            class="border-input bg-background min-h-10 min-w-[9rem] flex-1 rounded-lg border px-2 py-2 text-sm sm:max-w-80"
+            wrapperClass="flex w-full min-w-0 flex-wrap items-center gap-1.5 sm:w-auto sm:flex-nowrap"
             value={model}
             disabled={running}
             options={options}
-            onChange={setModel}
+            onChange={writeModel}
           />
-          <button
-            type="button"
-            class="bg-primary text-primary-foreground rounded-lg px-4 py-2 text-sm font-medium disabled:opacity-50"
-            disabled={!canStart()}
-            onClick={() => void start()}
+          <Show
+            when={running()}
+            fallback={
+              <button
+                type="button"
+                class="bg-primary text-primary-foreground min-h-10 rounded-lg px-5 text-sm font-medium disabled:opacity-50"
+                disabled={!canStart()}
+                aria-describedby="gallery-hint"
+                onClick={() => void start()}
+              >
+                {continues() ? 'Continue' : 'Start'}
+              </button>
+            }
           >
-            {items().some((i) => i.status === 'done') ? 'Continue' : 'Start'}
-          </button>
+            <button
+              type="button"
+              class="bg-primary text-primary-foreground min-h-10 rounded-lg px-5 text-sm font-medium"
+              ref={(el) => queueMicrotask(() => el.focus())}
+              onClick={() => abort?.abort()}
+            >
+              Stop
+            </button>
+          </Show>
           <button
             type="button"
-            class="border-border text-foreground rounded-lg border px-4 py-2 text-sm font-medium disabled:opacity-50"
-            disabled={!running()}
-            onClick={() => abort?.abort()}
-          >
-            Stop
-          </button>
-          <button
-            type="button"
-            class="border-border text-foreground rounded-lg border px-4 py-2 text-sm font-medium disabled:opacity-50"
-            disabled={running()}
+            class={ctlBtn}
+            disabled={running() || (!currentSession() && !prompt())}
             onClick={newGallery}
           >
             New thread
           </button>
           <button
             type="button"
-            class="border-border text-foreground rounded-lg border px-4 py-2 text-sm font-medium disabled:opacity-50"
+            class={ctlBtn}
             disabled={running() || items().length === 0}
-            onClick={() => {
-              if (!window.confirm('Clear pictures in this thread?')) return
-              update([])
-              setError('')
-            }}
+            onClick={clearPictures}
           >
             Clear
           </button>
         </div>
+        <p id="gallery-hint" class="text-muted-foreground m-0 text-xs">
+          {hint()}
+        </p>
       </section>
 
       <Show when={library().sessions.length > 0}>
         <section class="mb-6" aria-label="Previous gallery threads">
-          <h2 class="text-foreground mb-2 text-sm font-medium">Threads</h2>
-          <ul class="flex flex-col gap-1">
+          <h2 class="text-foreground mb-2 text-sm font-medium">
+            Threads ({library().sessions.length})
+          </h2>
+          <ul class="flex max-h-64 flex-col gap-1 overflow-y-auto">
             <For each={library().sessions}>
               {(s) => (
                 <li class="flex items-stretch gap-1">
                   <button
                     type="button"
-                    class="border-border hover:bg-muted min-h-10 flex-1 rounded-lg border px-3 py-2 text-left text-sm aria-[current=true]:border-primary aria-[current=true]:bg-muted/60"
+                    class="border-border hover:bg-muted aria-[current=true]:border-primary aria-[current=true]:bg-muted/60 min-h-11 min-w-0 flex-1 rounded-lg border px-3 py-2 text-left text-sm disabled:opacity-60"
                     aria-current={
                       s.id === library().currentId ? 'true' : undefined
                     }
@@ -427,16 +527,16 @@ function Gallery() {
                       {s.title || 'Untitled gallery'}
                     </span>
                     <span class="text-muted-foreground text-xs">
-                      {s.items.length}{' '}
-                      {s.items.length === 1 ? 'picture' : 'pictures'}
+                      {plural(s.items.length)} ·{' '}
+                      {formatRelativeTime(s.updatedAt)}
                     </span>
                   </button>
                   <button
                     type="button"
-                    class="border-border text-muted-foreground hover:bg-muted hover:text-foreground min-h-10 rounded-lg border px-3 text-xs disabled:opacity-50"
-                    aria-label={`Delete ${s.title || 'gallery'}`}
+                    class="border-border text-muted-foreground hover:bg-muted hover:text-foreground min-h-11 shrink-0 rounded-lg border px-3 text-xs disabled:opacity-50"
+                    aria-label={`Delete thread: ${s.title || 'gallery'}`}
                     disabled={running()}
-                    onClick={() => removeSession(s.id)}
+                    onClick={() => removeSession(s)}
                   >
                     Delete
                   </button>
@@ -447,13 +547,50 @@ function Gallery() {
         </section>
       </Show>
 
-      <p class="text-muted-foreground mb-3 text-sm" role="status">
-        <Show when={running() && status()}>{status()} · </Show>
-        {doneCount()} {doneCount() === 1 ? 'picture' : 'pictures'}
+      <p
+        class="text-muted-foreground mb-3 text-sm"
+        role="status"
+        data-testid="gallery-status"
+      >
+        <Show
+          when={running() || notice() || items().length > 0}
+          fallback={
+            <Show when={ready() && !error()}>
+              Pictures show up here as they are drawn.
+            </Show>
+          }
+        >
+          <Show when={running() && status()}>{status()} · </Show>
+          <Show when={!running() && notice()}>{notice()} </Show>
+          {plural(doneCount())}
+        </Show>
       </p>
       <Show when={error()}>
-        <p class="text-destructive mb-3 text-sm" role="alert">
+        <p
+          class="border-destructive/40 text-destructive mb-3 rounded-lg border px-3 py-2 text-sm"
+          role="alert"
+        >
           {error()}
+          <Show when={routerOffer() && !running()}>
+            {' '}
+            <button
+              type="button"
+              class="text-primary font-medium underline-offset-4 hover:underline"
+              data-testid="gallery-try-router"
+              onClick={() => {
+                const d = decoded()
+                if (!d) return
+                const router = {
+                  providerId: d.providerId,
+                  modelId: FREE_MODELS_ROUTER_ID,
+                }
+                writeModel(encode(router.providerId, router.modelId))
+                void start(router)
+              }}
+            >
+              Draw with Free Models Router
+            </button>
+          </Show>
         </p>
       </Show>
 
@@ -485,7 +622,7 @@ function Gallery() {
                         alt=""
                         src={svgDataUrl(item().svg)}
                       />
-                      <p class="text-muted-foreground absolute inset-x-0 bottom-0 bg-black/40 px-2 py-1 text-center text-xs text-white">
+                      <p class="absolute inset-x-0 bottom-0 m-0 bg-black/50 px-2 py-1 text-center text-xs text-white">
                         Drawing…
                       </p>
                     </div>
@@ -504,13 +641,16 @@ function Gallery() {
                       src={svgDataUrl(item().svg)}
                     />
                   </button>
-                  <p class="text-foreground m-0 truncate px-2 pt-2 text-xs">
+                  <p
+                    class="text-foreground m-0 truncate px-2 pt-2 text-xs"
+                    title={item().title}
+                  >
                     {item().title}
                   </p>
-                  <div class="flex gap-2 p-2">
+                  <div class="flex gap-1 p-2">
                     <button
                       type="button"
-                      class={smallBtn}
+                      class={`${smallBtn} flex-[1.6]`}
                       aria-label={`Download ${item().title}`}
                       onClick={() => downloadSvg(item())}
                     >
@@ -522,7 +662,19 @@ function Gallery() {
                       aria-label={`Copy SVG of ${item().title}`}
                       onClick={() => void copy(item())}
                     >
-                      {copied() === item().id ? 'Copied' : 'Copy'}
+                      {copyLabel(item(), 'Copy')}
+                    </button>
+                    <button
+                      type="button"
+                      class={`${iconBtn} disabled:opacity-40`}
+                      aria-label={`Delete ${item().title}`}
+                      title={
+                        running() ? 'Stop drawing to delete pictures' : 'Delete'
+                      }
+                      disabled={running()}
+                      onClick={() => removePicture(item())}
+                    >
+                      <Trash class="size-3.5" aria-hidden="true" />
                     </button>
                   </div>
                 </Show>
@@ -536,7 +688,7 @@ function Gallery() {
       <dialog
         ref={(el) => (dialog = el)}
         aria-label="Picture preview"
-        class="border-border bg-card text-foreground m-auto max-w-[90vw] rounded-xl border p-4 backdrop:bg-black/60"
+        class="border-border bg-card text-foreground m-auto max-h-[96dvh] max-w-[94vw] overflow-y-auto rounded-xl border p-4 backdrop:bg-black/60"
         onClose={() => setViewingId(null)}
         onClick={(e) => {
           if (e.target === e.currentTarget) dialog?.close()
@@ -560,11 +712,14 @@ function Gallery() {
           {(v) => (
             <div class="flex flex-col items-center gap-3">
               <img
-                class="aspect-square w-[min(84vw,70vh)] max-w-full object-contain"
+                class="aspect-square w-[min(84vw,62dvh)] max-w-full object-contain"
                 alt={v().title}
                 src={svgDataUrl(v().svg)}
               />
-              <p class="m-0 max-w-full truncate text-sm font-medium">
+              <p
+                class="m-0 max-w-full truncate text-sm font-medium"
+                aria-live="polite"
+              >
                 {v().title}
               </p>
               <div class="flex w-full items-center justify-between gap-2">
@@ -575,7 +730,7 @@ function Gallery() {
                   aria-disabled={viewIndex() <= 0 ? 'true' : 'false'}
                   onClick={() => step(-1)}
                 >
-                  ‹ Previous
+                  ‹<span class="max-sm:hidden"> Previous</span>
                 </button>
                 <span
                   class="text-muted-foreground text-xs"
@@ -592,20 +747,47 @@ function Gallery() {
                   }
                   onClick={() => step(1)}
                 >
-                  Next ›
+                  <span class="max-sm:hidden">Next </span>›
                 </button>
               </div>
-              <button
-                type="button"
-                class={navBtn}
-                onClick={() => dialog?.close()}
-              >
-                Close
-              </button>
+              <div class="flex w-full flex-wrap justify-center gap-2">
+                <button
+                  type="button"
+                  class={navBtn}
+                  onClick={() => downloadSvg(v())}
+                >
+                  Download
+                </button>
+                <button
+                  type="button"
+                  class={navBtn}
+                  onClick={() => void copy(v())}
+                >
+                  {copyLabel(v(), 'Copy SVG')}
+                </button>
+                <Show when={!running()}>
+                  <button
+                    type="button"
+                    class={navBtn}
+                    onClick={() => removePicture(v())}
+                  >
+                    Delete
+                  </button>
+                </Show>
+                <button
+                  type="button"
+                  class={navBtn}
+                  onClick={() => dialog?.close()}
+                >
+                  Close
+                </button>
+              </div>
             </div>
           )}
         </Show>
       </dialog>
+
+      <UndoToast undo={undo} />
     </main>
   )
 }

@@ -36,6 +36,7 @@ export default [
       'dist/**',
       '.nitro/**',
       '.tanstack/**',
+      'ux-evidence/**',
       '.wrangler/**',
       'test-results/**',
       'src/routeTree.gen.ts',

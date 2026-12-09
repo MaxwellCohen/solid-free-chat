@@ -3,7 +3,7 @@ import { For, Show } from 'solid-js'
 import { DEV_TEMPLATES } from '../../lib/dev-templates'
 
 const btn =
-  'border-border text-foreground rounded-lg border px-3 py-1.5 text-sm font-medium'
+  'border-border text-foreground max-w-full rounded-lg border px-3 py-1.5 text-sm font-medium'
 
 export function DevTemplateMenu(props: {
   saved: string[]
@@ -17,6 +17,7 @@ export function DevTemplateMenu(props: {
       <select
         class={`${btn} bg-card`}
         aria-label="Template"
+        title="Start from a template"
         value=""
         onChange={(e) => {
           const id = e.currentTarget.value
@@ -29,7 +30,12 @@ export function DevTemplateMenu(props: {
           {(t) => <option value={t.id}>{t.name}</option>}
         </For>
       </select>
-      <button type="button" class={btn} onClick={props.onSave}>
+      <button
+        type="button"
+        class={btn}
+        title="Save this workspace in your browser"
+        onClick={props.onSave}
+      >
         Save
       </button>
       <Show when={props.saved.length > 0}>

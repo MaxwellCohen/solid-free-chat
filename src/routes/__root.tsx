@@ -8,7 +8,7 @@ import {
 import '@fontsource/inter/400.css'
 
 import { HydrationScript } from '@solidjs/web'
-import { Loading } from 'solid-js'
+import { For, Loading, onSettled } from 'solid-js'
 
 import Header from '../components/Header'
 import OfflineBanner from '../components/OfflineBanner'
@@ -66,21 +66,40 @@ export const Route = createRootRouteWithContext()({
 })
 
 function NotFound() {
+  const links = [
+    { to: '/', label: 'Chat' },
+    { to: '/arena', label: 'Arena' },
+    { to: '/roundtable', label: 'Roundtable' },
+    { to: '/study', label: 'Study' },
+    { to: '/review', label: 'Review' },
+    { to: '/gallery', label: 'Gallery' },
+    { to: '/saved', label: 'Saved' },
+    { to: '/about', label: 'About' },
+  ] as const
+
   return (
-    <main class="mx-auto max-w-2xl px-4 py-12">
-      <section class="border-border bg-card text-card-foreground rounded-2xl border p-6 shadow-sm sm:p-8">
-        <h1 class="text-foreground mb-3 text-3xl font-bold tracking-tight">
-          Page not found
-        </h1>
-        <p class="text-muted-foreground mb-4">
-          The page you're looking for doesn't exist.
-        </p>
-        <Link
-          to="/"
-          class="text-primary font-medium underline-offset-4 hover:underline"
-        >
-          Back to chat
-        </Link>
+    <main class="bg-background text-foreground mx-auto min-h-[calc(100dvh-3.5rem)] w-full max-w-2xl px-4 py-10 sm:py-14">
+      <section class="flex flex-col gap-5">
+        <div>
+          <h1 class="text-foreground text-3xl font-bold tracking-tight">
+            Page not found
+          </h1>
+          <p class="text-muted-foreground mt-2 text-base">
+            That address is not a page in this app. Pick a destination below.
+          </p>
+        </div>
+        <nav class="flex flex-wrap gap-2" aria-label="Main pages">
+          <For each={links}>
+            {(link) => (
+              <Link
+                to={link.to}
+                class="border-border bg-card text-card-foreground hover:bg-muted inline-flex min-h-10 items-center rounded-lg border px-3 py-2 text-sm font-medium"
+              >
+                {link.label}
+              </Link>
+            )}
+          </For>
+        </nav>
       </section>
     </main>
   )
@@ -88,6 +107,10 @@ function NotFound() {
 
 function RootComponent() {
   const theme = createThemeController()
+  // Marks the page as interactive; e2e helpers wait for it before typing.
+  onSettled(() => {
+    document.documentElement.dataset.ready = 'true'
+  })
 
   return (
     <html class={theme.htmlClass() || undefined} lang="en">

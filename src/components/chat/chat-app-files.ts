@@ -1,3 +1,4 @@
+import { askText } from '../../lib/ask-dialog'
 import {
   createBackup,
   isBackupFile,
@@ -23,10 +24,15 @@ export function downloadTextFile(name: string, text: string, mime: string) {
 }
 
 export async function exportAllChats() {
-  const passphrase =
-    window.prompt(
-      'Optional passphrase to encrypt the backup (leave blank for none):',
-    ) || undefined
+  const entered = await askText({
+    title: 'Export all chats',
+    body: 'Add a passphrase to encrypt the backup, or leave it blank for a plain file. You will need the passphrase to import it again.',
+    label: 'Backup passphrase (optional)',
+    type: 'password',
+    confirmLabel: 'Download backup',
+  })
+  if (entered === null) return
+  const passphrase = entered || undefined
   downloadTextFile(
     'solid-free-chat-backup.json',
     await createBackup(chatStore.state, passphrase),
@@ -45,7 +51,13 @@ export async function importChatsFromFile(
   if (isBackupFile(text)) {
     try {
       const passphrase = isEncryptedBackup(text)
-        ? (window.prompt('Backup passphrase:') ?? undefined)
+        ? ((await askText({
+            title: 'This backup is encrypted',
+            body: 'Enter the passphrase it was exported with.',
+            label: 'Backup passphrase',
+            type: 'password',
+            confirmLabel: 'Import',
+          })) ?? undefined)
         : undefined
       incoming = await restoreBackup(text, passphrase)
     } catch (e) {

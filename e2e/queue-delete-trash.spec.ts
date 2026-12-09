@@ -197,7 +197,6 @@ test('Continue extends a length-capped reply and survives deleting the continuat
       : { text: 'Part two', finish: 'stop' },
   )
   await open(page, seed())
-  page.on('dialog', (d) => void d.accept())
 
   await composer(page).fill('write a lot')
   await page.getByRole('button', { name: 'Send', exact: true }).click()
@@ -218,6 +217,10 @@ test('Continue extends a length-capped reply and survives deleting the continuat
     .filter({ hasText: 'Part two' })
     .getByRole('button', { name: 'Delete this message' })
     .click()
+  await page
+    .getByRole('dialog', { name: 'Delete this message?' })
+    .getByRole('button', { name: 'Delete', exact: true })
+    .click()
   await expect(page.getByText('Part two')).toHaveCount(0)
   await expect(page.getByTestId('continue-notice')).toHaveCount(0)
   await expect(cont).toBeVisible()
@@ -230,21 +233,35 @@ test('deleting a user message removes its reply and stays deleted after reload',
   await open(page, seed())
   await expect(page.getByText('hello there')).toBeVisible()
 
-  let asked = ''
-  page.once('dialog', (d) => {
-    asked = d.message()
+  // The question is asked in the page; a browser box fails the test.
+  const native: string[] = []
+  page.on('dialog', (d) => {
+    native.push(d.message())
     void d.dismiss()
   })
   const del = page
     .getByRole('article')
     .filter({ hasText: 'hello there' })
     .getByRole('button', { name: 'Delete this message' })
+  const ask = page.getByRole('dialog', {
+    name: 'Delete this message and its reply?',
+  })
   await del.click()
-  expect(asked).toContain('and its reply')
+  await expect(ask).toBeVisible()
+  // Cancel has focus, so a stray Enter deletes nothing.
+  await expect(ask.getByRole('button', { name: 'Cancel' })).toBeFocused()
+  if (process.env.EVIDENCE_DIR)
+    await page.screenshot({
+      path: `${process.env.EVIDENCE_DIR}/chat-08-delete-dialog.png`,
+    })
+  await page.keyboard.press('Enter')
+  await expect(ask).toHaveCount(0)
   await expect(page.getByText('hello there')).toBeVisible()
+  await expect(del).toBeFocused()
 
-  page.once('dialog', (d) => void d.accept())
   await del.click()
+  await ask.getByRole('button', { name: 'Delete', exact: true }).click()
+  expect(native).toEqual([])
   await expect(page.getByText('hello there')).toHaveCount(0)
   await expect(page.getByText('quick brown fox')).toHaveCount(0)
 
@@ -331,4 +348,102 @@ test('Retry waits out a rate limit, unless the model is changed', async ({
   await retry.click()
   await expect(page.getByText('Recovered')).toBeVisible({ timeout: 20_000 })
   expect(requests[1].model).toBe(OTHER_MODEL)
+})
+
+test('switching chats mid-reply asks in the page and can be backed out of', async ({
+  page,
+}) => {
+  let release = () => {}
+  const gate = new Promise<void>((r) => (release = r))
+  const requests = await mockOpenRouter(page, () => ({ text: 'Slow', gate }))
+  await open(page, seed(['Alpha', 'Beta']))
+  const native: string[] = []
+  page.on('dialog', (d) => {
+    native.push(d.message())
+    void d.dismiss()
+  })
+  const nav = page.getByRole('navigation', { name: 'Conversations' })
+
+  await composer(page).fill('a slow question')
+  await page.getByRole('button', { name: 'Send', exact: true }).click()
+  await expect.poll(() => requests.length).toBe(1)
+
+  const ask = page.getByRole('dialog', {
+    name: 'Stop the reply and switch chats?',
+  })
+  await nav.getByText('Beta', { exact: true }).click()
+  await expect(ask).toBeVisible()
+  if (process.env.EVIDENCE_DIR)
+    await page.screenshot({
+      path: `${process.env.EVIDENCE_DIR}/chat-09-switch-while-streaming.png`,
+    })
+  await ask.getByRole('button', { name: 'Keep waiting' }).click()
+  await expect(ask).toHaveCount(0)
+  await expect(page.getByText('a slow question')).toBeVisible()
+
+  await nav.getByText('Beta', { exact: true }).click()
+  await ask.getByRole('button', { name: 'Stop and switch' }).click()
+  await expect(page.getByText('a slow question')).toHaveCount(0)
+  expect(native).toEqual([])
+  release()
+})
+
+test('an encrypted backup asks for its passphrase in the page, both ways', async ({
+  page,
+}, testInfo) => {
+  await mockOpenRouter(page, () => ({}))
+  await open(page, seed(['Alpha']))
+  const native: string[] = []
+  page.on('dialog', (d) => {
+    native.push(d.message())
+    void d.dismiss()
+  })
+  const menu = page.getByRole('group').filter({ hasText: 'Export / import' })
+  await menu.getByText('Export / import').click()
+
+  // Cancel downloads nothing.
+  const exportAsk = page.getByRole('dialog', { name: 'Export all chats' })
+  await menu.getByRole('button', { name: 'Export all chats (JSON)' }).click()
+  await expect(exportAsk).toBeVisible()
+  const field = exportAsk.getByLabel('Backup passphrase (optional)')
+  await expect(field).toBeFocused()
+  await expect(field).toHaveAttribute('type', 'password')
+  if (process.env.EVIDENCE_DIR)
+    await page.screenshot({
+      path: `${process.env.EVIDENCE_DIR}/chat-10-export-passphrase.png`,
+    })
+  await page.keyboard.press('Escape')
+  await expect(exportAsk).toHaveCount(0)
+
+  await menu.getByRole('button', { name: 'Export all chats (JSON)' }).click()
+  await field.fill('correct horse')
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    exportAsk.getByRole('button', { name: 'Download backup' }).click(),
+  ])
+  const file = testInfo.outputPath('backup.json')
+  await download.saveAs(file)
+
+  const importAsk = page.getByRole('dialog', {
+    name: 'This backup is encrypted',
+  })
+  const pick = async () => {
+    const [chooser] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      menu.getByRole('button', { name: 'Import chats…' }).click(),
+    ])
+    await chooser.setFiles(file)
+    await expect(importAsk).toBeVisible()
+  }
+  // A wrong passphrase is explained, not swallowed.
+  await pick()
+  await importAsk.getByLabel('Backup passphrase').fill('wrong')
+  await importAsk.getByRole('button', { name: 'Import' }).click()
+  await expect(menu.getByText(/passphrase/i)).toBeVisible()
+
+  await pick()
+  await importAsk.getByLabel('Backup passphrase').fill('correct horse')
+  await importAsk.getByRole('button', { name: 'Import' }).click()
+  await expect(menu.getByText(/import/i).last()).toBeVisible()
+  expect(native).toEqual([])
 })

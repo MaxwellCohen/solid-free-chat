@@ -1,4 +1,6 @@
+import { askConfirm } from '../../lib/ask-dialog'
 import { classifyChatError } from '../../lib/chat-error'
+import { modelErrorMessage, runModelText } from '../../lib/model-run'
 import { queuePreview } from '../../lib/message-queue'
 import {
   createEffect,
@@ -21,6 +23,7 @@ import { clearDraft, loadDraft, saveDraft } from '../../lib/chat-drafts'
 import type { ChatDraft } from '../../lib/chat-drafts'
 import type { ContentPart, StreamChunk } from '@tanstack/ai'
 import { getProvider } from '../../lib/providers'
+import { describeWait } from '../../lib/harness/request-pool'
 import { runAgent } from '../../lib/harness/run-agent-lazy'
 import {
   FOLLOW_UP_SYSTEM_PROMPT,
@@ -44,8 +47,7 @@ import {
   formatCost,
   isOverThreshold,
   loadCostThreshold,
-  parseCostThreshold,
-  saveCostThreshold,
+  onCostThresholdChange,
 } from '../../lib/usage-cost'
 import type { ModelPricing } from '../../lib/usage-cost'
 import { composeSystemPrompt } from '../../lib/compose-system-prompt'
@@ -115,6 +117,9 @@ import {
   userMessageToResendParts,
 } from './chat-thread-utils'
 
+/** Wait before a broken-off reply is asked for again automatically. */
+const AUTO_RETRY_SECONDS = 5
+
 export type SlashAction =
   | { type: 'new' }
   | { type: 'export'; format: 'md' | 'json' }
@@ -139,6 +144,8 @@ export default function ChatThread(props: {
   onReconnectOpenRouter?: () => void
   /** Called when a send fails because the model it used is gone. */
   onModelUnavailable?: (providerId: string, modelId: string) => void
+  /** Another model to offer when the selected one is busy or limited. */
+  otherModel?: { name: string; use: () => void }
   onOpenPersonas?: () => void
   onSlashAction?: (action: SlashAction) => void
   snippets?: () => Snippet[]
@@ -159,6 +166,7 @@ export default function ChatThread(props: {
           onRegisterStop={props.onRegisterStop}
           onReconnectOpenRouter={props.onReconnectOpenRouter}
           onModelUnavailable={props.onModelUnavailable}
+          otherModel={props.otherModel}
           onOpenPersonas={props.onOpenPersonas}
           onSlashAction={props.onSlashAction}
           snippets={props.snippets}
@@ -183,6 +191,8 @@ function ChatThreadSession(props: {
   onReconnectOpenRouter?: () => void
   /** Called when a send fails because the model it used is gone. */
   onModelUnavailable?: (providerId: string, modelId: string) => void
+  /** Another model to offer when the selected one is busy or limited. */
+  otherModel?: { name: string; use: () => void }
   onOpenPersonas?: () => void
   onSlashAction?: (action: SlashAction) => void
   snippets?: () => Snippet[]
@@ -191,6 +201,11 @@ function ChatThreadSession(props: {
   const conversationId = untrack(() => props.conversationId)
   const initialMessages = untrack(() => props.initialMessages)
   const saved = loadDraft<PendingImage, PendingFile>(conversationId)
+  /** Why the current reply is waiting (queued, rate limited…), if it is. */
+  const [waitNote, setWaitNote] = createSignal('')
+  /** Seconds until a broken-off reply is asked for again; 0 when not waiting. */
+  const [autoRetryIn, setAutoRetryIn] = createSignal(0)
+  let autoRetriedKey = ''
   const [draft, setDraft] = createSignal(saved.text)
   const [pendingImages, setPendingImages] = createSignal<PendingImage[]>(
     saved.images,
@@ -324,6 +339,9 @@ function ChatThreadSession(props: {
     return ` · This chat: ~${formatTokenCount(session)} tokens${cost === undefined ? '' : `, ${formatCost(cost)}`} total`
   })
   const [costThreshold, setCostThreshold] = createSignal(loadCostThreshold())
+  onSettled(() =>
+    onCostThresholdChange(() => setCostThreshold(loadCostThreshold())),
+  )
   const overThreshold = createMemo(() =>
     isOverThreshold(sessionTotalCost() ?? 0, costThreshold()),
   )
@@ -412,6 +430,8 @@ function ChatThreadSession(props: {
             })
           : [],
         abortSignal,
+        onWait: (info) => setWaitNote(describeWait(info)),
+        onResume: () => setWaitNote(''),
       })
     }),
     onFinish: () => {
@@ -477,6 +497,28 @@ function ChatThreadSession(props: {
       })
       if (sent && info.kind === 'model-unavailable')
         props.onModelUnavailable?.(sent.providerId, sent.modelId)
+      // A busy model, or a reply that broke off, is asked again once without
+      // the user having to press Retry.
+      if (info.kind !== 'busy' && info.kind !== 'stream') return
+      const failed = untrack(failedUserMessage)
+      if (!failed) return
+      const key = `${chat.messages().length}:${messageToPlainText(failed)}`
+      if (key === autoRetriedKey) return
+      autoRetriedKey = key
+      let left = AUTO_RETRY_SECONDS
+      setAutoRetryIn(left)
+      const id = setInterval(() => {
+        left -= 1
+        setAutoRetryIn(left)
+        if (left > 0) return
+        clearInterval(id)
+        if (chat.error() === error && !chat.isLoading())
+          void resendUserMessage(failed)
+      }, 1000)
+      return () => {
+        clearInterval(id)
+        setAutoRetryIn(0)
+      }
     },
   )
 
@@ -505,22 +547,16 @@ function ChatThreadSession(props: {
     const ctrl = new AbortController()
     followUpAbort = ctrl
     try {
-      let out = ''
-      for await (const chunk of runAgent({
-        apiKey: props.openRouterApiKey.trim(),
-        providerId: props.providerId,
-        model: selectedModel(),
+      // Through the shared queue, so a brief rate limit is waited out.
+      const out = await runModelText({
+        target: { providerId: props.providerId, modelId: selectedModel() },
         messages: buildFollowUpMessages(userText, assistantText),
         systemPrompt: FOLLOW_UP_SYSTEM_PROMPT,
         temperature: 0.7,
         maxTokens: 200,
         tools: [],
-        abortSignal: ctrl.signal,
-      })) {
-        if (ctrl.signal.aborted) return
-        if (chunk.type === 'TEXT_MESSAGE_CONTENT') out += chunk.delta
-        else if (chunk.type === 'RUN_ERROR') return
-      }
+        signal: ctrl.signal,
+      })
       if (!ctrl.signal.aborted) setFollowUps(parseFollowUps(out))
     } catch {
       /* follow-ups are best-effort */
@@ -553,22 +589,15 @@ function ChatThreadSession(props: {
     const ctrl = new AbortController()
     titleAbort = ctrl
     try {
-      let out = ''
-      for await (const chunk of runAgent({
-        apiKey: props.openRouterApiKey.trim(),
-        providerId: props.providerId,
-        model: selectedModel(),
+      const out = await runModelText({
+        target: { providerId: props.providerId, modelId: selectedModel() },
         messages: buildAutoTitleMessages(userText, assistantText),
         systemPrompt: AUTO_TITLE_SYSTEM_PROMPT,
         temperature: 0.3,
         maxTokens: 24,
         tools: [],
-        abortSignal: ctrl.signal,
-      })) {
-        if (ctrl.signal.aborted) return
-        if (chunk.type === 'TEXT_MESSAGE_CONTENT') out += chunk.delta
-        else if (chunk.type === 'RUN_ERROR') return
-      }
+        signal: ctrl.signal,
+      })
       const title = parseAutoTitle(out)
       if (title && !ctrl.signal.aborted) {
         chatActions.setAutoTitle(conversationId, title)
@@ -608,6 +637,7 @@ function ChatThreadSession(props: {
 
   const [compacting, setCompacting] = createSignal(false)
   const [compactError, setCompactError] = createSignal<string | null>(null)
+  const [compactNote, setCompactNote] = createSignal('')
   const [compactUndo, setCompactUndo] = createSignal<UIMessage[] | null>(null)
   let compactAbort: AbortController | undefined
   onCleanup(() => compactAbort?.abort())
@@ -637,11 +667,8 @@ function ChatThreadSession(props: {
     const ctrl = new AbortController()
     compactAbort = ctrl
     try {
-      let out = ''
-      for await (const chunk of runAgent({
-        apiKey: props.openRouterApiKey.trim(),
-        providerId: props.providerId,
-        model: selectedModel(),
+      const out = await runModelText({
+        target: { providerId: props.providerId, modelId: selectedModel() },
         messages: buildCompactMessages(
           split.older.map((m) => ({
             role: m.role,
@@ -652,12 +679,10 @@ function ChatThreadSession(props: {
         temperature: 0.2,
         maxTokens: 1200,
         tools: [],
-        abortSignal: ctrl.signal,
-      })) {
-        if (ctrl.signal.aborted) return
-        if (chunk.type === 'TEXT_MESSAGE_CONTENT') out += chunk.delta
-        else if (chunk.type === 'RUN_ERROR') throw new Error(chunk.message)
-      }
+        signal: ctrl.signal,
+        onNote: setCompactNote,
+      })
+      if (ctrl.signal.aborted) return
       if (!out.trim()) throw new Error('Empty summary')
       const summary = {
         id: `compact-${Date.now()}`,
@@ -672,11 +697,14 @@ function ChatThreadSession(props: {
     } catch (error) {
       if (!ctrl.signal.aborted) {
         setCompactError(
-          `Compact failed: ${error instanceof Error ? error.message : 'unknown error'}`,
+          error instanceof Error && error.message === 'Empty summary'
+            ? 'Compact failed: the model returned an empty summary. Try again.'
+            : `Compact failed. ${modelErrorMessage(error, props.providerId)}`,
         )
       }
     } finally {
       setCompacting(false)
+      setCompactNote('')
     }
   }
 
@@ -720,13 +748,16 @@ function ChatThreadSession(props: {
     const following = chat.messages().slice(truncated.length + 1)
     const laterCount =
       following.length - (following[0]?.role === 'assistant' ? 1 : 0)
-    if (
-      laterCount > 0 &&
-      !window.confirm(
-        `This will permanently remove ${laterCount} later message${laterCount === 1 ? '' : 's'} from this chat. Continue?`,
-      )
-    )
-      return
+    if (laterCount > 0) {
+      const ok = await askConfirm({
+        title: `Remove ${laterCount} later message${laterCount === 1 ? '' : 's'}?`,
+        body: 'Resending from here permanently removes everything after this message in this chat.',
+        confirmLabel: 'Remove and resend',
+        danger: true,
+      })
+      // The chat may have moved on while the question was open.
+      if (!ok || chat.isLoading()) return
+    }
     pendingVariants = prevVariants
       ? { prev: prevVariants, length: truncated.length + 2 }
       : null
@@ -831,22 +862,27 @@ function ChatThreadSession(props: {
     await sendPromise
   }
 
-  function deleteMessage(message: UIMessage) {
+  async function deleteMessage(message: UIMessage) {
     // Compacting replaces the list when it finishes, which would undo this.
     if (chat.isLoading() || compacting()) return
+    const before = chat.messages() as ChatUIMessage[]
+    const preview = deleteMessageTurn(before, message.id)
+    if (!preview) return
+    const withReply =
+      message.role === 'user' && before.length - preview.length > 1
+    const ok = await askConfirm({
+      title: withReply
+        ? 'Delete this message and its reply?'
+        : 'Delete this message?',
+      body: 'It is removed from this chat for good.',
+      confirmLabel: 'Delete',
+      danger: true,
+    })
+    if (!ok || chat.isLoading() || compacting()) return
+    // Work from the list as it is now, not as it was when asked.
     const msgs = chat.messages() as ChatUIMessage[]
     const next = deleteMessageTurn(msgs, message.id)
     if (!next) return
-    const removed = msgs.length - next.length
-    if (
-      !window.confirm(
-        message.role === 'user' && removed > 1
-          ? 'Delete this message and its reply from the chat?'
-          : 'Delete this message from the chat?',
-      )
-    ) {
-      return
-    }
     chat.setMessages(next as UIMessage[])
     commitConversationMessages(next)
     if (focusedMessageId() === message.id) setFocusedMessageId(null)
@@ -1274,6 +1310,15 @@ function ChatThreadSession(props: {
         onToggleBookmark={toggleBookmark}
         onSwitchVariant={switchVariant}
         failedUserMessage={failedUserMessage}
+        autoRetrySeconds={autoRetryIn}
+        otherModelName={() => props.otherModel?.name}
+        onTryOtherModel={(message) => {
+          const other = props.otherModel
+          if (!other) return
+          other.use()
+          // Let the model change settle before the send reads it.
+          setTimeout(() => void resendUserMessage(message), 0)
+        }}
         error={() => chat.error()}
         onReconnectOpenRouter={props.onReconnectOpenRouter}
         onOpenPersonas={props.onOpenPersonas}
@@ -1295,6 +1340,15 @@ function ChatThreadSession(props: {
           })
         }}
       />
+      <Show when={chat.isLoading() && waitNote()}>
+        <p
+          role="status"
+          data-testid="wait-notice"
+          class="text-muted-foreground px-3 py-1 text-center text-xs"
+        >
+          {waitNote()}
+        </p>
+      </Show>
       <Show when={followUps().length > 0 && !chat.isLoading()}>
         <div
           class="mx-auto flex w-full max-w-3xl flex-wrap gap-2 px-3 pt-1"
@@ -1319,24 +1373,10 @@ function ChatThreadSession(props: {
           </For>
         </div>
       </Show>
-      <label class="text-muted-foreground flex items-center justify-end gap-1.5 px-3 pt-1 text-xs group-data-[zen]/app:hidden">
-        Warn above $
-        <input
-          type="text"
-          inputmode="decimal"
-          class="border-border bg-background w-16 rounded border px-1 py-0.5 tabular-nums"
-          placeholder="off"
-          value={costThreshold() ?? ''}
-          onChange={(e) => {
-            const next = parseCostThreshold(e.currentTarget.value)
-            saveCostThreshold(next)
-            setCostThreshold(next)
-          }}
-        />
-      </label>
       <ChatContextMeter
         usage={contextMeter}
         compacting={compacting}
+        note={compactNote}
         canUndo={() => compactUndo() !== null}
         error={compactError}
         disabled={() => chat.isLoading()}

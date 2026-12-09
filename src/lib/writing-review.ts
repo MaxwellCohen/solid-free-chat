@@ -10,7 +10,20 @@ export type ReviewComment = {
 
 export type ReviewFocus = 'editor' | 'copy-edit' | 'critique'
 
+export type ReviewDraft = {
+  text: string
+  focus: ReviewFocus
+}
+
+export type ReviewUndoEntry = {
+  text: string
+  comments: ReviewComment[]
+}
+
 const KINDS: ReviewKind[] = ['clarity', 'style', 'grammar', 'structure', 'tone']
+const FOCUSES: ReviewFocus[] = ['editor', 'copy-edit', 'critique']
+const MAX_DRAFT_CHARS = 100_000
+const DRAFT_KEY = 'solid-free-chat-review-draft'
 
 const FOCUS_INSTRUCTIONS: Record<ReviewFocus, string> = {
   editor:
@@ -32,16 +45,25 @@ export function buildReviewSystemPrompt(focus: ReviewFocus): string {
 
 /** Extracts the first JSON array from model output and keeps well-formed items. */
 export function parseReviewComments(raw: string): ReviewComment[] {
+  return readReviewComments(raw) ?? []
+}
+
+/**
+ * Like `parseReviewComments`, but null when the reply holds no readable list
+ * of comments (prose, cut-off JSON, unknown fields), so the page does not
+ * mistake an unreadable reply for "no issues found".
+ */
+export function readReviewComments(raw: string): ReviewComment[] | null {
   const start = raw.indexOf('[')
   const end = raw.lastIndexOf(']')
-  if (start === -1 || end <= start) return []
+  if (start === -1 || end <= start) return null
   let data: unknown
   try {
     data = JSON.parse(raw.slice(start, end + 1))
   } catch {
-    return []
+    return null
   }
-  if (!Array.isArray(data)) return []
+  if (!Array.isArray(data)) return null
   const out: ReviewComment[] = []
   for (const item of data) {
     if (!item || typeof item !== 'object') continue
@@ -56,7 +78,8 @@ export function parseReviewComments(raw: string): ReviewComment[] {
       ...(typeof suggestion === 'string' ? { suggestion } : {}),
     })
   }
-  return out
+  // Items there, but none in the asked-for shape: not the same as no issues.
+  return data.length > 0 && out.length === 0 ? null : out
 }
 
 export type ReviewSegment =
@@ -100,4 +123,70 @@ export function applySuggestion(text: string, comment: ReviewComment): string {
   return (
     text.slice(0, i) + comment.suggestion + text.slice(i + comment.quote.length)
   )
+}
+
+/**
+ * Apply every comment that has a suggestion, in order. Quotes that no longer
+ * match after an earlier edit are skipped (comment still removed from the list).
+ */
+export function acceptAllSuggestions(
+  text: string,
+  comments: ReviewComment[],
+): { text: string; remaining: ReviewComment[]; applied: number } {
+  let next = text
+  let applied = 0
+  const remaining: ReviewComment[] = []
+  for (const c of comments) {
+    if (c.suggestion === undefined) {
+      remaining.push(c)
+      continue
+    }
+    const before = next
+    next = applySuggestion(next, c)
+    if (next !== before) applied += 1
+  }
+  return { text: next, remaining, applied }
+}
+
+export function loadReviewDraft(
+  storage: Pick<Storage, 'getItem'> = localStorage,
+): ReviewDraft {
+  try {
+    const raw = storage.getItem(DRAFT_KEY)
+    if (!raw) return { text: '', focus: 'editor' }
+    const v: unknown = JSON.parse(raw)
+    if (!v || typeof v !== 'object') return { text: '', focus: 'editor' }
+    const o = v as Record<string, unknown>
+    const focus =
+      typeof o.focus === 'string' && FOCUSES.includes(o.focus as ReviewFocus)
+        ? (o.focus as ReviewFocus)
+        : 'editor'
+    return {
+      text: typeof o.text === 'string' ? o.text.slice(0, MAX_DRAFT_CHARS) : '',
+      focus,
+    }
+  } catch {
+    return { text: '', focus: 'editor' }
+  }
+}
+
+export function saveReviewDraft(
+  draft: ReviewDraft,
+  storage: Pick<Storage, 'setItem' | 'removeItem'> = localStorage,
+) {
+  try {
+    if (!draft.text.trim()) {
+      storage.removeItem(DRAFT_KEY)
+      return
+    }
+    storage.setItem(
+      DRAFT_KEY,
+      JSON.stringify({
+        text: draft.text.slice(0, MAX_DRAFT_CHARS),
+        focus: draft.focus,
+      }),
+    )
+  } catch {
+    /* quota / unavailable */
+  }
 }

@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { collectBookmarks, snippet } from './bookmarks'
+import {
+  collectBookmarks,
+  filterBookmarks,
+  isLongSavedText,
+  snippet,
+} from './bookmarks'
+import type { SavedMessage } from './bookmarks'
 import { toggleBookmarkInMessages } from '../store/chat.store'
 import type { ChatUIMessage } from '../store/chat.store'
 
@@ -45,5 +51,37 @@ describe('bookmarks', () => {
   it('snippet flattens and truncates', () => {
     expect(snippet('a\n\n b')).toBe('a b')
     expect(snippet('x'.repeat(200), 10)).toHaveLength(10)
+  })
+})
+
+describe('filterBookmarks', () => {
+  const item = (conversationTitle: string, text: string) =>
+    ({ conversationTitle, text }) as SavedMessage
+  const items = [
+    item('Trip to Lisbon', 'Take tram 28 early.'),
+    item('Recipes', 'Lisbon custard tarts need a hot oven.'),
+    item('Recipes', 'Bread: 500g flour.'),
+  ]
+
+  it('returns everything for an empty query', () => {
+    expect(filterBookmarks(items, '   ')).toBe(items)
+  })
+
+  it('matches text or chat title, ignoring case', () => {
+    expect(filterBookmarks(items, 'LISBON')).toHaveLength(2)
+    expect(filterBookmarks(items, 'recipes')).toHaveLength(2)
+  })
+
+  it('needs every word to match', () => {
+    expect(filterBookmarks(items, 'recipes lisbon')).toEqual([items[1]])
+    expect(filterBookmarks(items, 'nothing here')).toEqual([])
+  })
+})
+
+describe('isLongSavedText', () => {
+  it('folds long or many-line messages only', () => {
+    expect(isLongSavedText('short')).toBe(false)
+    expect(isLongSavedText('x'.repeat(701))).toBe(true)
+    expect(isLongSavedText(Array(15).fill('line').join('\n'))).toBe(true)
   })
 })
