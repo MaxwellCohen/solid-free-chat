@@ -48,20 +48,21 @@ The app serves at `http://localhost:3000`.
 
 ## Scripts
 
-| Command             | Description                                           |
-| ------------------- | ----------------------------------------------------- |
-| `npm run dev`       | Vite dev server (port 3000)                           |
-| `npm run build`     | Production build                                      |
-| `npm run start`     | Run the built server via Wrangler                     |
-| `npm run deploy`    | Build and deploy to Cloudflare Workers                |
-| `npm run preview`   | Preview the production build                          |
-| `npm run test`      | Unit tests (Vitest)                                   |
-| `npm run typecheck` | Type-check with `tsc --noEmit`                        |
-| `npm run verify`    | Typecheck, tests, and production build (what CI runs) |
-| `npm run lint`      | ESLint                                                |
-| `npm run size`      | Report bundle sizes against the budget                |
-| `npm run format`    | Check formatting with Prettier                        |
-| `npm run check`     | Write formatting + ESLint auto-fixes                  |
+| Command                                   | Description                                                 |
+| ----------------------------------------- | ----------------------------------------------------------- |
+| `npm run dev`                             | Vite dev server (port 3000)                                 |
+| `npm run build`                           | Production build                                            |
+| `npm run start`                           | Run the built server via Wrangler                           |
+| `npm run deploy`                          | Build and deploy to Cloudflare Workers                      |
+| `npm run preview`                         | Preview the production build                                |
+| `npm run test`                            | Unit tests (Vitest)                                         |
+| `npm run typecheck`                       | Type-check with `tsc --noEmit`                              |
+| `npm run verify`                          | Typecheck, tests, and production build (what CI runs)       |
+| `npm run lint`                            | ESLint                                                      |
+| `npm run size`                            | Report bundle sizes against the budget                      |
+| `npm run new:feature -- <slug> "<Title>"` | Scaffold a feature page ([guide](docs/adding-a-feature.md)) |
+| `npm run format`                          | Check formatting with Prettier                              |
+| `npm run check`                           | Write formatting + ESLint auto-fixes                        |
 
 ## Features
 
@@ -94,6 +95,10 @@ The app serves at `http://localhost:3000`.
 - **Snippets** (palette: Snippets…): a text expander for the composer. Type a trigger like `;sig` then space (or Enter) to expand it; supports `{{date}}`, `{{time}}` and `{{clipboard}}`; stored locally, with built-in examples to add
 - **What's new / Tour:** a feature tour (command palette entry or the `?` toolbar button), shown once to returning users
 - **Installable PWA:** works offline for the app shell and saved chats, with an offline indicator (model calls still need a network)
+
+## Adding a feature
+
+Feature pages share one request layer, one error vocabulary and one draft store. Start from the scaffold and follow the checklist in [docs/adding-a-feature.md](docs/adding-a-feature.md).
 
 ## Architecture
 

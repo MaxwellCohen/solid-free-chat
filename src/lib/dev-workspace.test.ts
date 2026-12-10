@@ -3,6 +3,9 @@ import {
   buildWorkspace,
   createWorkspaceTools,
   normalizePath,
+  PREVIEW_BRIDGE,
+  formatBuildError,
+  previewTabDocument,
 } from './dev-workspace'
 import type { Files, WorkspaceStore } from './dev-workspace'
 
@@ -113,5 +116,40 @@ describe('buildWorkspace', () => {
     })
     const result = await buildWorkspace({ 'index.html': '<html></html>' })
     expect(result.ok).toBe(false)
+  })
+})
+
+describe('previewTabDocument', () => {
+  it('keeps the project inside a sandboxed frame without same-origin access', () => {
+    const doc = previewTabDocument('<p title="a&b">hi</p><script>x()</script>')
+    const sandbox = /sandbox="([^"]*)"/.exec(doc)?.[1] ?? ''
+    expect(sandbox).toContain('allow-scripts')
+    expect(sandbox).not.toContain('allow-same-origin')
+    // The project's markup only appears escaped, inside srcdoc.
+    expect(doc).not.toContain('<script>x()')
+    expect(doc).toContain(
+      'srcdoc="&lt;p title=&quot;a&amp;b&quot;&gt;hi&lt;/p&gt;&lt;script&gt;x()&lt;/script&gt;"',
+    )
+  })
+})
+
+describe('preview bridge', () => {
+  it('prints objects readably and forwards Escape', () => {
+    expect(PREVIEW_BRIDGE).toContain('JSON.stringify(v)')
+    expect(PREVIEW_BRIDGE).toContain("send('key', ['Escape'])")
+    // Must stay valid JavaScript: it is injected into every preview.
+    expect(() => new Function(PREVIEW_BRIDGE)).not.toThrow()
+  })
+})
+
+describe('formatBuildError', () => {
+  it('names the file and line without bundler jargon', () => {
+    expect(
+      formatBuildError({
+        text: 'Unexpected ";"',
+        location: { file: 'ws:src/a.js', line: 3 },
+      }),
+    ).toBe('src/a.js line 3: Unexpected ";"')
+    expect(formatBuildError({ text: 'Boom', location: null })).toBe('Boom')
   })
 })

@@ -17,18 +17,36 @@ function selectionInMessage(): { text: string; rect: DOMRect } | null {
   return { text, rect: range.getBoundingClientRect() }
 }
 
+function sameRange(a: Range, b: Range): boolean {
+  return (
+    a.startContainer === b.startContainer &&
+    a.startOffset === b.startOffset &&
+    a.endContainer === b.endContainer &&
+    a.endOffset === b.endOffset
+  )
+}
+
 /** Floating "Quote" button shown near a text selection inside a message. */
 export function ChatQuoteButton(props: { onQuote: (text: string) => void }) {
   const [pos, setPos] = createSignal<Pos | null>(null)
   let text = ''
+  /** The selection the person dismissed with Escape; stays hidden until it changes. */
+  let dismissed: Range | null = null
 
   onSettled(() => {
     const update = () => {
       const hit = selectionInMessage()
       if (!hit) {
+        dismissed = null
         setPos(null)
         return
       }
+      if (
+        dismissed &&
+        sameRange(dismissed, window.getSelection()!.getRangeAt(0))
+      )
+        return
+      dismissed = null
       text = hit.text
       const left = Math.min(
         Math.max(8, hit.rect.left + hit.rect.width / 2 - 28),
@@ -38,9 +56,19 @@ export function ChatQuoteButton(props: { onQuote: (text: string) => void }) {
       setPos({ left, top: above < 8 ? hit.rect.bottom + 8 : above })
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setPos(null)
+      if (e.key !== 'Escape') {
+        // Shift+arrows and the like change the selection on purpose.
+        if (e.key !== 'Shift') dismissed = null
+        return
+      }
+      if (!pos()) return
+      const sel = window.getSelection()
+      dismissed = sel && sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null
+      setPos(null)
     }
     const onPointerDown = (e: PointerEvent) => {
+      // A new press starts a new selection, even of the same words.
+      dismissed = null
       if (!(
         e.target instanceof Element && e.target.closest('[data-quote-btn]')
       ))

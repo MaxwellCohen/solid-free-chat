@@ -297,8 +297,8 @@ function ModelPicker(props: { props: ChatAppModelToolbarProps }) {
     <FilterableModelSelect
       label="Model"
       caption="Model"
-      wrapperClass="text-muted-foreground flex min-w-0 flex-1 items-center gap-2 text-sm"
-      class="border-input bg-background min-w-0 flex-1 rounded-lg border px-2 py-1.5 text-sm"
+      wrapperClass="text-muted-foreground flex min-w-0 flex-[1_1_12rem] flex-wrap items-center gap-2 text-sm max-sm:basis-full sm:flex-nowrap"
+      class="border-input bg-background min-w-[9rem] flex-1 rounded-lg border px-2 py-1.5 text-sm"
       value={props.props.selectedModel}
       disabled={props.props.selectDisabled}
       options={props.props.selectOptions}

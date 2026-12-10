@@ -67,6 +67,11 @@ type ChatThreadMessageListProps = {
   onToggleBookmark: (message: UIMessage) => void
   onSwitchVariant: (message: UIMessage, index: number) => void
   failedUserMessage: () => UIMessage | null
+  /** Seconds until the failed message is sent again by itself; 0 if not. */
+  autoRetrySeconds?: () => number
+  /** Name of another model the failed message can be sent to instead. */
+  otherModelName?: () => string | undefined
+  onTryOtherModel?: (message: UIMessage) => void
   error: () => Error | undefined
   onReconnectOpenRouter?: () => void
   onOpenPersonas?: () => void
@@ -293,7 +298,7 @@ export function ChatThreadMessageList(props: ChatThreadMessageListProps) {
             </For>
           </div>
         </div>
-        <Show when={awayFromEnd()}>
+        <Show when={awayFromEnd() && props.messages().length > 0}>
           <button
             type="button"
             class="border-border bg-background hover:bg-muted absolute right-4 bottom-3 rounded-full border px-3 py-1 text-xs font-medium shadow-sm sm:right-8"
@@ -363,12 +368,18 @@ function VirtualChatMessage(props: {
                 <Show
                   when={isContinuePromptMessage(msg())}
                   fallback={
-                    <MessageBubble
-                      message={msg()}
-                      focused={
-                        props.listProps.focusedMessageId?.() === msg().id
+                    <Show
+                      when={
+                        msg().role !== 'assistant' || hasAssistantOutput(msg())
                       }
-                    />
+                    >
+                      <MessageBubble
+                        message={msg()}
+                        focused={
+                          props.listProps.focusedMessageId?.() === msg().id
+                        }
+                      />
+                    </Show>
                   }
                 >
                   <p
@@ -404,7 +415,12 @@ function VirtualChatMessage(props: {
               }
               sessionTotalSuffix={props.listProps.sessionTotalSuffix}
             />
-            <Show when={!isContinuePromptMessage(msg())}>
+            <Show
+              when={
+                !isContinuePromptMessage(msg()) &&
+                (msg().role !== 'assistant' || hasAssistantOutput(msg()))
+              }
+            >
               <MessageActions
                 message={msg()}
                 isLastMessage={endsThread(
@@ -814,6 +830,14 @@ function EditMessageForm(props: {
   )
 }
 
+/** Errors where the same message may well work on a different model. */
+const OTHER_MODEL_KINDS = new Set<string>([
+  'busy',
+  'rate-limit',
+  'timeout',
+  'stream',
+])
+
 function ErrorBanner(props: {
   props: ChatThreadMessageListProps
   retryWaitMs: () => number
@@ -837,6 +861,12 @@ function ErrorBanner(props: {
           >
             <span>
               <span class="font-medium">{info().title}.</span> {info().detail}
+              <Show when={(props.props.autoRetrySeconds?.() ?? 0) > 0}>
+                {' '}
+                <span data-testid="chat-auto-retry">
+                  Asking again in {props.props.autoRetrySeconds?.()}s…
+                </span>
+              </Show>
             </span>
             <span class="flex shrink-0 gap-2">
               <Show
@@ -867,6 +897,26 @@ function ErrorBanner(props: {
                     {retryButtonLabel(props.retryWaitMs())}
                   </button>
                 )}
+              </Show>
+              <Show
+                when={
+                  OTHER_MODEL_KINDS.has(info().kind) &&
+                  props.props.otherModelName?.() &&
+                  props.props.failedUserMessage()
+                }
+              >
+                <button
+                  type="button"
+                  class={btn}
+                  data-testid="chat-try-other-model"
+                  disabled={props.props.isLoading()}
+                  onClick={() => {
+                    const message = props.props.failedUserMessage()
+                    if (message) props.props.onTryOtherModel?.(message)
+                  }}
+                >
+                  Try {props.props.otherModelName?.()}
+                </button>
               </Show>
             </span>
           </div>

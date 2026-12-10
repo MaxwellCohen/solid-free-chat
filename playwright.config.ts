@@ -17,7 +17,8 @@ export default defineConfig({
     { name: 'prod', testMatch: /\.prod\.spec\.ts$/ },
   ],
   webServer: {
-    command: `npm run build && npx vite preview --port ${port} --strictPort`,
+    // e2e/serve.mjs runs `vite preview` and restarts it if wrangler exits.
+    command: `npm run build && node e2e/serve.mjs ${port}`,
     url: `http://localhost:${port}`,
     reuseExistingServer: !process.env.CI,
     timeout: 300_000,

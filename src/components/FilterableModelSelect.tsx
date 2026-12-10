@@ -44,7 +44,12 @@ export function FilterableModelSelect(props: {
   )
 
   return (
-    <div class={props.wrapperClass ?? 'flex min-w-0 items-center gap-1.5'}>
+    <div
+      class={
+        props.wrapperClass ??
+        'flex min-w-0 flex-wrap items-center gap-1.5 sm:flex-nowrap'
+      }
+    >
       <Show when={props.caption}>
         <span id={captionId} class="shrink-0 whitespace-nowrap max-sm:sr-only">
           {props.caption}
@@ -56,7 +61,7 @@ export function FilterableModelSelect(props: {
           aria-label={`Filter ${props.label}`}
           placeholder="Filter"
           autocomplete="off"
-          class="border-input bg-background w-24 shrink-0 rounded-lg border px-2 py-1.5 text-sm max-sm:w-20"
+          class="border-input bg-background w-20 min-w-0 shrink rounded-lg border px-2 py-1.5 text-sm max-sm:order-last max-sm:w-full sm:w-24 sm:shrink-0"
           value={query()}
           disabled={props.disabled?.()}
           onInput={(e) => setQuery(e.currentTarget.value)}
@@ -67,7 +72,7 @@ export function FilterableModelSelect(props: {
         aria-labelledby={props.caption ? captionId : undefined}
         class={
           props.class ??
-          'border-input bg-background min-w-0 flex-1 rounded-lg border px-2 py-1.5 text-sm'
+          'border-input bg-background min-w-[9rem] flex-1 rounded-lg border px-2 py-1.5 text-sm'
         }
         value={props.value()}
         disabled={props.disabled?.()}

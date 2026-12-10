@@ -49,5 +49,16 @@ test.describe('quote reply', () => {
     await expect(page.getByRole('button', { name: 'Quote' })).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(page.getByRole('button', { name: 'Quote' })).toBeHidden()
+    // A late scroll or selection event must not bring it back for the same text.
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('scroll'))
+      document.dispatchEvent(new Event('selectionchange'))
+    })
+    await page.waitForTimeout(300)
+    await expect(page.getByRole('button', { name: 'Quote' })).toBeHidden()
+    // Selecting the same words again shows it again.
+    await page.getByRole('log', { name: 'Conversation' }).click()
+    await selectFox(page)
+    await expect(page.getByRole('button', { name: 'Quote' })).toBeVisible()
   })
 })

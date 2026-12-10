@@ -8,7 +8,11 @@ export function DevTabs(props: {
   onClose: (p: string) => void
 }) {
   return (
-    <div class="border-border bg-muted/40 flex overflow-x-auto border-b text-xs">
+    <div
+      class="border-border bg-muted/40 flex overflow-x-auto border-b text-xs"
+      role="group"
+      aria-label="Open files"
+    >
       <For each={props.tabs}>
         {(path) => (
           <div
@@ -21,7 +25,8 @@ export function DevTabs(props: {
           >
             <button
               type="button"
-              class="px-2 py-1"
+              class="min-h-7 px-2 py-1"
+              aria-current={props.selected === path ? 'true' : undefined}
               onClick={() => props.onSelect(path)}
             >
               {path}
@@ -29,7 +34,7 @@ export function DevTabs(props: {
             </button>
             <button
               type="button"
-              class="hover:text-foreground pr-2"
+              class="hover:text-foreground flex min-h-7 min-w-6 items-center justify-center pr-1"
               aria-label={`Close ${path}`}
               onClick={() => props.onClose(path)}
             >

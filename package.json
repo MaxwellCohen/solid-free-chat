@@ -17,6 +17,7 @@
     "format": "prettier --check .",
     "check": "prettier --write . && eslint --fix",
     "size": "node scripts/size.mjs",
+    "new:feature": "node scripts/new-feature.mjs",
     "typecheck": "tsc --noEmit",
     "verify": "npm run typecheck && npm test && npm run build",
     "test:e2e": "playwright test",

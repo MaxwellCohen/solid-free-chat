@@ -1,15 +1,18 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  TURN_RESTART,
   addModeratorTurn,
   buildTurnRequest,
   clampRounds,
   roundQueue,
+  roundtableErrorMessage,
   runTurns,
   transcriptToChat,
 } from './roundtable'
 import type { RoundtableRunner, RoundtableTurn } from './roundtable'
 import type { Persona } from './personas'
+import { classifyChatError } from './chat-error'
 
 const P: Persona[] = [
   { id: 'a', emoji: 'A', name: 'Alice', tagline: '', instructions: 'Be A.' },
@@ -46,6 +49,25 @@ describe('roundtable', () => {
     expect(r.prompt).toContain('Topic: Cats?')
     expect(r.prompt).toContain('Alice: Hi there')
     expect(r.prompt).toContain('Moderator: focus please')
+  })
+
+  it('drops the partial turn when the runner restarts', async () => {
+    const runner: RoundtableRunner = async function* () {
+      yield 'half a tu'
+      yield TURN_RESTART
+      yield 'whole turn'
+    }
+    const res = await runTurns({
+      topic: 'T',
+      personas: P.slice(0, 2),
+      transcript: [],
+      queue: [0],
+      runner,
+      signal: new AbortController().signal,
+      onUpdate: () => {},
+      newId,
+    })
+    expect(res.transcript.map((t) => t.text)).toEqual(['whole turn'])
   })
 
   it('runs turns in order and each sees earlier turns', async () => {
@@ -146,6 +168,17 @@ describe('roundtable', () => {
       { role: 'assistant', content: '**A Alice:** x' },
       { role: 'user', content: 'y' },
     ])
+  })
+
+  it('hides raw provider dumps in error messages', () => {
+    expect(
+      roundtableErrorMessage(
+        classifyChatError(new Error('{"error":{"message":"nope"}}')),
+      ),
+    ).toBe('Something went wrong')
+    expect(
+      roundtableErrorMessage(classifyChatError(new Error('429 rate limit'))),
+    ).toMatch(/too many|retry/i)
   })
 
   it('feeds injected moderator turns to later speakers', async () => {

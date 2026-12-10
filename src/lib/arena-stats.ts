@@ -36,6 +36,34 @@ export function recordArenaWin(
   return wins
 }
 
+/** Removes one win for `modelId` (min 0) and persists. */
+export function undoArenaWin(
+  modelId: string,
+  storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> = localStorage,
+): ArenaWins {
+  const wins = loadArenaWins(storage)
+  const next = (wins[modelId] ?? 0) - 1
+  if (next <= 0) delete wins[modelId]
+  else wins[modelId] = next
+  try {
+    if (Object.keys(wins).length === 0) storage.removeItem(KEY)
+    else storage.setItem(KEY, JSON.stringify(wins))
+  } catch {
+    /* ignore */
+  }
+  return wins
+}
+
+export function clearArenaWins(
+  storage: Pick<Storage, 'removeItem'> = localStorage,
+): void {
+  try {
+    storage.removeItem(KEY)
+  } catch {
+    /* ignore */
+  }
+}
+
 export function leaderboard(
   wins: ArenaWins,
   limit = 10,

@@ -79,6 +79,8 @@ export function loadCostThreshold(): number | null {
   }
 }
 
+const COST_THRESHOLD_EVENT = 'solid-free-chat:cost-threshold'
+
 export function saveCostThreshold(value: number | null) {
   if (typeof localStorage === 'undefined') return
   try {
@@ -87,4 +89,14 @@ export function saveCostThreshold(value: number | null) {
   } catch {
     /* ignore quota/privacy-mode errors */
   }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(COST_THRESHOLD_EVENT))
+  }
+}
+
+/** Same-tab updates when the Settings dialog saves a new threshold. */
+export function onCostThresholdChange(fn: () => void): () => void {
+  if (typeof window === 'undefined') return () => {}
+  window.addEventListener(COST_THRESHOLD_EVENT, fn)
+  return () => window.removeEventListener(COST_THRESHOLD_EVENT, fn)
 }

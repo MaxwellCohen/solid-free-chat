@@ -1,6 +1,12 @@
 import { For, Match, Show, Switch, createSignal, onSettled } from 'solid-js'
-import { Link, createFileRoute } from '@tanstack/solid-router'
+import { Link, createFileRoute, useNavigate } from '@tanstack/solid-router'
+import { chatActions } from '../store/chat.store'
 import type { ChatUIMessage } from '../store/chat.store'
+import {
+  loadChatStateAsync,
+  persistChatStateAsync,
+} from '../lib/chat-persistence'
+import { messageToPlainText } from '../components/chat/chat-thread-utils'
 import { decodeSharedChat, sharedChatToUIMessages } from '../lib/chat-share'
 import type { SharedChatV1 } from '../lib/chat-share'
 import { MessageParts } from '../components/chat/ChatMessageParts'
@@ -56,6 +62,9 @@ function SharePage() {
       chat,
       messages: sharedChatToUIMessages(chat),
     })
+    if (chat.title.trim()) {
+      document.title = `${chat.title.trim().slice(0, 80)} · Shared chat · Solid Free Chat`
+    }
   }
 
   return (
@@ -71,8 +80,10 @@ function SharePage() {
                 <h1 class="text-foreground mb-2 text-xl font-semibold tracking-tight">
                   Shared chat
                 </h1>
-                <p class="text-muted-foreground mb-4 text-sm">
-                  {state.message}
+                <p class="text-muted-foreground mb-4 text-sm" role="alert">
+                  {state.message} Ask the sender to copy the link again; the
+                  whole chat is stored in the link, so a cut-off link cannot be
+                  opened.
                 </p>
                 <Link
                   to="/"
@@ -100,24 +111,91 @@ function SharedChatView(props: {
   chat: SharedChatV1
   messages: ChatUIMessage[]
 }) {
+  const navigate = useNavigate()
+  const [copied, setCopied] = createSignal<'yes' | 'failed' | null>(null)
+  const [busy, setBusy] = createSignal(false)
+
+  /** Saves a copy as a new chat on this device and opens it. */
+  async function continueChat() {
+    if (busy()) return
+    setBusy(true)
+    try {
+      if (chatActions.isEmpty()) {
+        const saved = await loadChatStateAsync()
+        if (saved) chatActions.hydrate(saved)
+      }
+      const id = chatActions.createConversation()
+      chatActions.setConversationMessages(id, props.messages)
+      chatActions.renameConversation(id, props.chat.title)
+      await persistChatStateAsync()
+      void navigate({ to: '/' })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function copyText() {
+    const text = [
+      `# ${props.chat.title}`,
+      ...props.messages.map(
+        (m) =>
+          `${m.role === 'user' ? 'You' : m.role === 'assistant' ? 'Assistant' : 'System'}:\n${messageToPlainText(m)}`,
+      ),
+    ].join('\n\n')
+    let ok = true
+    try {
+      await navigator.clipboard.writeText(text)
+    } catch {
+      ok = false
+    }
+    setCopied(ok ? 'yes' : 'failed')
+    setTimeout(() => setCopied(null), 1500)
+  }
+
+  const btn =
+    'border-border text-foreground hover:bg-muted min-h-10 rounded-lg border px-3 text-sm font-medium disabled:opacity-50'
+
   return (
     <section class="flex min-h-0 flex-col gap-4">
       <div class="border-border bg-muted/40 rounded-xl border px-4 py-3">
         <p class="text-muted-foreground text-xs font-medium tracking-wide uppercase">
           Read-only shared chat
         </p>
-        <h1 class="text-foreground mt-1 text-xl font-semibold tracking-tight">
+        <h1 class="text-foreground mt-1 text-xl font-semibold tracking-tight [overflow-wrap:anywhere]">
           {props.chat.title}
         </h1>
         <p class="text-muted-foreground mt-1 truncate text-sm">
-          Model: {props.chat.model}
+          Model: {props.chat.model} · {props.messages.length}{' '}
+          {props.messages.length === 1 ? 'message' : 'messages'}
         </p>
-        <Link
-          to="/"
-          class="text-primary mt-3 inline-block text-sm font-medium underline-offset-4 hover:underline"
-        >
-          Open Solid Free Chat
-        </Link>
+        <div class="mt-3 flex flex-wrap items-center gap-2">
+          <Show when={props.messages.length > 0}>
+            <button
+              type="button"
+              class="bg-primary text-primary-foreground min-h-10 rounded-lg px-3 text-sm font-medium disabled:opacity-50"
+              disabled={busy()}
+              title="Saves a copy as a new chat on this device"
+              onClick={() => void continueChat()}
+            >
+              Continue this chat
+            </button>
+            <button type="button" class={btn} onClick={() => void copyText()}>
+              <span aria-live="polite">
+                {copied() === 'yes'
+                  ? 'Copied'
+                  : copied() === 'failed'
+                    ? 'Copy failed'
+                    : 'Copy as text'}
+              </span>
+            </button>
+          </Show>
+          <Link
+            to="/"
+            class="text-primary inline-flex min-h-10 items-center px-1 text-sm font-medium underline-offset-4 hover:underline"
+          >
+            Open Solid Free Chat
+          </Link>
+        </div>
       </div>
 
       <div class="flex flex-col gap-4 pb-8">

@@ -22,6 +22,8 @@ export interface Insights {
   topByTokens: ChatTokenRow[]
   longest: ChatTokenRow[]
   activeDays: number
+  /** Day with the most messages over all time; null when there are none. */
+  busiestDay: DayCount | null
   currentStreak: number
   longestStreak: number
 }
@@ -51,6 +53,21 @@ function messageTime(
     if (Number.isFinite(t)) return t
   }
   return message.tokenUsage?.recordedAt ?? fallback
+}
+
+/** Cuts a chart label to `max` characters, marking the cut with an ellipsis. */
+export function shortLabel(text: string, max = 28): string {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  return flat.length <= max ? flat : `${flat.slice(0, max - 1).trimEnd()}…`
+}
+
+/** "2026-06-09" → "Jun 9" (local, no year). */
+export function formatDayKey(key: string, locale?: string): string {
+  const [y, m, d] = key.split('-').map(Number)
+  return new Date(y, m - 1, d).toLocaleDateString(locale, {
+    month: 'short',
+    day: 'numeric',
+  })
 }
 
 export function computeInsights(
@@ -115,6 +132,12 @@ export function computeInsights(
     cursor = shiftDay(cursor, -1)
   }
 
+  let busiestDay: DayCount | null = null
+  for (const day of active) {
+    const count = counts.get(day) ?? 0
+    if (!busiestDay || count > busiestDay.count) busiestDay = { day, count }
+  }
+
   return {
     chats: rows.length,
     messages,
@@ -127,6 +150,7 @@ export function computeInsights(
       .slice(0, topN),
     longest: [...rows].sort((a, b) => b.messages - a.messages).slice(0, 5),
     activeDays: active.length,
+    busiestDay,
     currentStreak,
     longestStreak,
   }

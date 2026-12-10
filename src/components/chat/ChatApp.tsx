@@ -1,3 +1,4 @@
+import { askConfirm, askText } from '../../lib/ask-dialog'
 import {
   Errored,
   Loading,
@@ -24,7 +25,11 @@ import {
 import { ChatErrorFallback } from './ChatErrorFallback'
 import { MAX_SHARE_HASH_CHARS, buildShareLink } from '../../lib/chat-share'
 import type { ChatModelOption } from '../../lib/chat-models'
-import { DEFAULT_CHAT_MODEL, modelSupportsTools } from '../../lib/chat-models'
+import {
+  DEFAULT_CHAT_MODEL,
+  FREE_MODELS_ROUTER_ID,
+  modelSupportsTools,
+} from '../../lib/chat-models'
 import {
   CHAT_SHORTCUTS,
   findMatchingShortcut,
@@ -77,6 +82,7 @@ import { loadSnippets, saveSnippets } from '../../lib/snippets'
 import type { Snippet } from '../../lib/snippets'
 import { ChatAppModelToolbar } from './ChatAppModelToolbar'
 import { ChatAppOpenRouterModal } from './ChatAppOpenRouterModal'
+import { takeConnectRequest } from '../../lib/connect-request'
 import { TOUR_SEEN_KEY } from '../../lib/tour-items'
 import type { TourItem } from '../../lib/tour-items'
 import {
@@ -674,22 +680,26 @@ export default function ChatApp() {
     }
   }
 
-  function confirmLeaveStreaming() {
-    return (
-      !currentConversationLoading() ||
-      window.confirm('A reply is still generating. Stop it and switch chats?')
-    )
+  async function confirmLeaveStreaming() {
+    if (!currentConversationLoading()) return true
+    return askConfirm({
+      title: 'Stop the reply and switch chats?',
+      body: 'A reply is still being written. Switching chats stops it; what has arrived so far is kept.',
+      confirmLabel: 'Stop and switch',
+      cancelLabel: 'Keep waiting',
+    })
   }
 
-  function selectConversation(id: string) {
-    if (id !== currentConversationId() && !confirmLeaveStreaming()) return
+  async function selectConversation(id: string) {
+    if (id !== currentConversationId() && !(await confirmLeaveStreaming()))
+      return
     setCurrentConversationLoading(false)
     actions.setCurrentConversationId(id)
     collapseSidebarIfNarrow()
   }
 
-  function createConversationFromSidebar() {
-    if (!confirmLeaveStreaming()) return
+  async function createConversationFromSidebar() {
+    if (!(await confirmLeaveStreaming())) return
     setCurrentConversationLoading(false)
     actions.createConversation()
     collapseSidebarIfNarrow()
@@ -961,6 +971,26 @@ export default function ChatApp() {
     setPaletteQuery(query)
     setPaletteOpen(true)
   }
+
+  /** A second model from the same provider, to offer on a busy error. */
+  const otherModel = createMemo(() => {
+    const pid = selectedProviderId()
+    const list = (modelList() ?? []).filter((m) => m.providerId === pid)
+    if (list.length < 2) return undefined
+    const at = list.findIndex((m) => m.id === selectedModel())
+    // The router picks whichever free model has room, so it is the best
+    // second try; from the router itself, offer the next model down.
+    const router = list.find((m) => m.id === FREE_MODELS_ROUTER_ID)
+    const next =
+      router && router.id !== selectedModel()
+        ? router
+        : list[(at + 1) % list.length]
+    if (next.id === selectedModel()) return undefined
+    return {
+      name: next.name.replace(/\s*\(free\)\s*$/i, ''),
+      use: () => changeModel(`${pid}\n${next.id}`),
+    }
+  })
 
   function changeModel(value: string) {
     const i = value.indexOf('\n')
@@ -1249,6 +1279,12 @@ export default function ChatApp() {
     }
   })
 
+  // A feature page's "Connect a provider" link lands here with a request set
+  // (module flag + sessionStorage so full loads still open the dialog).
+  onSettled(() => {
+    if (takeConnectRequest()) openOpenRouterApiKeyModal()
+  })
+
   onSettled(() => {
     if (typeof window === 'undefined') return
     window.addEventListener('keydown', handleChatShortcut)
@@ -1315,10 +1351,18 @@ export default function ChatApp() {
         try {
           await navigator.clipboard.writeText(result.url)
         } catch {
-          window.prompt('Copy share link', result.url)
           setShareFeedback(
             'Could not copy automatically — copy the link shown.',
           )
+          await askText({
+            title: 'Copy share link',
+            body: 'Your browser blocked automatic copying. Select the link and copy it.',
+            label: 'Share link',
+            initial: result.url,
+            readOnly: true,
+            confirmLabel: 'Done',
+            cancelLabel: 'Close',
+          })
           return
         }
       }
@@ -1507,6 +1551,7 @@ export default function ChatApp() {
                         ),
                       )
                     }}
+                    otherModel={otherModel()}
                     onOpenPersonas={() => setPersonasOpen(true)}
                     onRegisterStop={(stop) => {
                       stopStreaming = stop

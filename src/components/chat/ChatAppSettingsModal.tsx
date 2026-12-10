@@ -1,6 +1,11 @@
-import { Show, onSettled } from 'solid-js'
+import { Show, createSignal, onSettled } from 'solid-js'
 import { bindModalFocus } from '../../lib/modal-focus'
 import { MAX_TEMPERATURE, MIN_TEMPERATURE } from '../../lib/chat-settings'
+import {
+  loadCostThreshold,
+  parseCostThreshold,
+  saveCostThreshold,
+} from '../../lib/usage-cost'
 import { ChatAppDisplaySettings } from './ChatAppDisplaySettings'
 import type { ChatSettings } from '../../lib/chat-settings'
 
@@ -32,6 +37,7 @@ function SettingsModalDialog(props: {
 }) {
   let dialogEl: HTMLDivElement | undefined
   onSettled(() => bindModalFocus(dialogEl))
+  const [costThreshold, setCostThreshold] = createSignal(loadCostThreshold())
 
   const temperature = () => props.settings()?.temperature
 
@@ -144,6 +150,26 @@ function SettingsModalDialog(props: {
               Makes one extra small request to the selected model after each
               reply. Off by default.
             </span>
+          </span>
+        </label>
+        <label class="flex flex-col gap-1 text-xs font-semibold">
+          Warn above $
+          <input
+            type="text"
+            inputmode="decimal"
+            aria-label="Warn above $"
+            class="border-input bg-background w-28 rounded-lg border px-2 py-1.5 text-sm font-normal tabular-nums"
+            placeholder="off"
+            value={costThreshold() ?? ''}
+            onChange={(e) => {
+              const next = parseCostThreshold(e.currentTarget.value)
+              saveCostThreshold(next)
+              setCostThreshold(next)
+            }}
+          />
+          <span class="text-muted-foreground font-normal">
+            Shows a banner when this chat’s estimated spend reaches the amount.
+            Leave empty to turn off.
           </span>
         </label>
         <ChatAppDisplaySettings />

@@ -10,6 +10,8 @@ import {
   OPENROUTER_APP_TITLE,
 } from '../openrouter-api'
 import { getProvider } from '../providers'
+import { describeFailure, requestPool } from './request-pool'
+import type { FailureInfo, WaitInfo } from './request-pool'
 
 /** Upper bound on model ↔ tool round trips per user turn. */
 export const MAX_AGENT_ITERATIONS = 12
@@ -27,6 +29,13 @@ export type RunAgentOptions = {
   extraModelOptions?: Record<string, unknown>
   tools?: Tool[]
   abortSignal?: AbortSignal
+  /**
+   * The request is waiting: queued behind others, or backing off after the
+   * model said it was rate limited or busy. Show it so nothing looks stuck.
+   */
+  onWait?: (info: WaitInfo) => void
+  /** The request is running again after a wait. */
+  onResume?: () => void
 }
 
 /** Chat Completions adapter rejects inline document data; Responses supports it. */
@@ -52,15 +61,12 @@ function messagesIncludeDocumentParts(messages: unknown[]): boolean {
 }
 
 /** Providers' CORS preflights reject the OpenAI SDK's `x-stainless-*` headers. */
-function fetchWithoutStainlessHeaders(
-  input: Parameters<typeof fetch>[0],
-  init?: RequestInit,
-) {
+function withoutStainlessHeaders(init?: RequestInit): RequestInit {
   const headers = new Headers(init?.headers)
   for (const name of [...headers.keys()]) {
     if (name.startsWith('x-stainless-')) headers.delete(name)
   }
-  return fetch(input, { ...init, headers })
+  return { ...init, headers }
 }
 
 /**
@@ -68,19 +74,54 @@ function fetchWithoutStainlessHeaders(
  * OpenRouter (the key never touches this app's server), and tools execute
  * locally.
  */
-export function runAgent(options: RunAgentOptions): AsyncIterable<StreamChunk> {
+export async function* runAgent(
+  options: RunAgentOptions,
+): AsyncGenerator<StreamChunk> {
   const provider = getProvider(options.providerId)
+
+  const abortController = new AbortController()
+  const onAbort = () => abortController.abort()
+  if (options.abortSignal?.aborted) abortController.abort()
+  else options.abortSignal?.addEventListener('abort', onAbort, { once: true })
+
+  // Every HTTP call goes through the shared pool: it queues, spaces out and
+  // retries requests so parallel chats do not knock each other over.
+  let failure: FailureInfo | undefined
+  const pooledFetch = (
+    input: Parameters<typeof fetch>[0],
+    init?: RequestInit,
+  ) => {
+    failure = undefined
+    return requestPool.fetch(input, init, {
+      provider: provider.id,
+      model: options.model,
+      signal: abortController.signal,
+      onWait: options.onWait,
+      onResume: options.onResume,
+      onFailure: (info) => {
+        failure = info
+      },
+    })
+  }
+
   const adapterConfig = {
     serverURL: OPENROUTER_API_BASE_URL,
     httpReferer: location.origin,
     appTitle: OPENROUTER_APP_TITLE,
+    // The SDK only ever calls `.request()` on its HTTP client.
+    httpClient: { request: (req: Request) => pooledFetch(req) } as never,
+    // The pool retries (briefly, and visibly). The SDK's own default would
+    // silently retry a busy model for up to an hour.
+    retryConfig: { strategy: 'none' as const },
   }
   const adapter =
     provider.id !== 'openrouter'
       ? createOpenaiChatCompletions(options.model as never, options.apiKey, {
           baseURL: provider.baseUrl,
           dangerouslyAllowBrowser: true,
-          fetch: fetchWithoutStainlessHeaders,
+          maxRetries: 0,
+          fetch: (input, init) =>
+            pooledFetch(input, withoutStainlessHeaders(init)),
         })
       : messagesIncludeDocumentParts(options.messages)
         ? createOpenRouterResponsesText(
@@ -93,20 +134,6 @@ export function runAgent(options: RunAgentOptions): AsyncIterable<StreamChunk> {
             options.apiKey,
             adapterConfig,
           )
-
-  const abortController = new AbortController()
-  if (options.abortSignal) {
-    if (options.abortSignal.aborted) abortController.abort()
-    else {
-      options.abortSignal.addEventListener(
-        'abort',
-        () => abortController.abort(),
-        {
-          once: true,
-        },
-      )
-    }
-  }
 
   const systemPrompt = options.systemPrompt?.trim() ?? ''
   const tools = options.tools ?? []
@@ -128,7 +155,7 @@ export function runAgent(options: RunAgentOptions): AsyncIterable<StreamChunk> {
   }
   // TanStack AI strips role=system UIMessages during conversion; the OpenRouter
   // adapter injects via systemPrompts (see mapTextOptionsToSDK).
-  return chat({
+  const stream = chat({
     adapter: adapter as unknown as AnyTextAdapter,
     messages: options.messages as never,
     ...(systemPrompt.length > 0 ? { systemPrompts: [systemPrompt] } : {}),
@@ -137,5 +164,43 @@ export function runAgent(options: RunAgentOptions): AsyncIterable<StreamChunk> {
       ? { tools, agentLoopStrategy: maxIterations(MAX_AGENT_ITERATIONS) }
       : {}),
     abortController,
+    // A stream cut short by Stop is not an error worth a console line.
+    debug: {
+      provider: false,
+      output: false,
+      middleware: false,
+      tools: false,
+      agentLoop: false,
+      config: false,
+      request: false,
+      sandbox: false,
+      errors: true,
+      logger: {
+        debug: () => {},
+        info: () => {},
+        warn: (message, meta) => console.warn(message, meta),
+        error: (message, meta) => {
+          if (!abortController.signal.aborted) console.error(message, meta)
+        },
+      },
+    },
   })
+  try {
+    for await (const chunk of stream) {
+      if (
+        chunk.type === 'RUN_ERROR' &&
+        failure &&
+        !abortController.signal.aborted
+      ) {
+        // Providers often answer just "Provider returned error"; say what
+        // actually happened so the UI can show "rate limited" or "busy".
+        const message = describeFailure(failure)
+        yield { ...chunk, message, error: { ...chunk.error, message } }
+        continue
+      }
+      yield chunk
+    }
+  } finally {
+    options.abortSignal?.removeEventListener('abort', onAbort)
+  }
 }

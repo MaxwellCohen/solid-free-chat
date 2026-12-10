@@ -11,6 +11,8 @@ const BAR_COLOR = {
 export function ChatContextMeter(props: {
   usage: () => ContextUsage | null
   compacting: () => boolean
+  /** Why compacting is waiting (queued, rate limited). */
+  note?: () => string
   canUndo: () => boolean
   error: () => string | null
   disabled: () => boolean
@@ -50,6 +52,11 @@ export function ChatContextMeter(props: {
             >
               {props.compacting() ? 'Compacting…' : 'Compact chat'}
             </button>
+          </Show>
+          <Show when={props.compacting() && props.note?.()}>
+            <span class="text-muted-foreground" role="status">
+              {props.note?.()}
+            </span>
           </Show>
           <Show when={props.canUndo()}>
             <button

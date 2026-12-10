@@ -1,5 +1,9 @@
 import { classifyChatError } from './chat-error'
+import { briefErrorText, routerFallbackFor } from './model-run'
 import type { Persona } from './personas'
+
+/** Prefer friendly copy; avoid dumping raw provider JSON/stacks. */
+export const roundtableErrorMessage = briefErrorText
 
 export const ROUNDTABLE_MIN_PERSONAS = 2
 export const ROUNDTABLE_MAX_PERSONAS = 4
@@ -16,6 +20,10 @@ export type RoundtableTurn = {
   text: string
   status: TurnStatus
   error?: string
+  /** Why a running turn has no text yet (queued, retrying). */
+  note?: string
+  /** Failed in a way the Free Models Router may well get past. */
+  canTryRouter?: boolean
 }
 
 export type TurnRequest = {
@@ -28,7 +36,12 @@ export type TurnRequest = {
 export type RoundtableRunner = (
   req: TurnRequest,
   signal: AbortSignal,
-) => AsyncIterable<string>
+  /** Reports why the request is waiting; '' clears. */
+  onNote?: (note: string) => void,
+) => AsyncIterable<string | typeof TURN_RESTART>
+
+/** Yielded by a runner when the turn is being asked for again from scratch. */
+export const TURN_RESTART = Symbol('turn restart')
 
 export function clampRounds(n: number): number {
   if (!Number.isFinite(n)) return ROUNDTABLE_DEFAULT_ROUNDS
@@ -88,8 +101,12 @@ export async function runTurns(opts: {
   runner: RoundtableRunner
   signal: AbortSignal
   onUpdate: (transcript: RoundtableTurn[]) => void
+  /** The model every turn uses; lets a failed turn offer the router. */
+  target?: { providerId: string; modelId: string }
   /** Drains moderator turns added mid-run; called before each turn. */
   inject?: () => RoundtableTurn[]
+  /** Called with the speakers still to go each time a turn finishes. */
+  onRemaining?: (remaining: number[]) => void
   newId?: () => string
 }): Promise<{ transcript: RoundtableTurn[]; remaining: number[] }> {
   let n = 0
@@ -122,24 +139,33 @@ export async function runTurns(opts: {
     }
     push({})
     try {
-      for await (const delta of opts.runner(req, opts.signal)) {
+      for await (const delta of opts.runner(req, opts.signal, (note) => {
+        if (turn.status === 'running') push({ note: note || undefined })
+      })) {
         if (isAborted()) break
-        push({ text: turn.text + delta })
+        push({
+          text: delta === TURN_RESTART ? '' : turn.text + delta,
+          note: undefined,
+        })
       }
-      push({ status: isAborted() ? 'stopped' : 'done' })
+      push({ status: isAborted() ? 'stopped' : 'done', note: undefined })
     } catch (e) {
-      if (isAborted()) push({ status: 'stopped' })
+      if (isAborted()) push({ status: 'stopped', note: undefined })
       else {
         const info = classifyChatError(e)
         push({
           status: 'error',
-          error:
-            info.kind === 'rate-limit' ? 'Rate limited, retry' : info.detail,
+          note: undefined,
+          error: roundtableErrorMessage(info),
+          canTryRouter:
+            !!opts.target && routerFallbackFor(e, opts.target) !== null,
         })
       }
     }
-    if (transcript[transcript.length - 1].status === 'done') queue.shift()
-    else break
+    if (transcript[transcript.length - 1].status === 'done') {
+      queue.shift()
+      opts.onRemaining?.([...queue])
+    } else break
   }
   return { transcript, remaining: queue }
 }

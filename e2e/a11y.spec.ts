@@ -51,6 +51,7 @@ const PAGES = [
   '/insights',
   '/saved',
   '/study',
+  '/review',
   '/about',
 ]
 

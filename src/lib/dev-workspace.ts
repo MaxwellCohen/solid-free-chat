@@ -73,16 +73,55 @@ function escapeScript(code: string): string {
   return code.replace(/<\/(script)/gi, '<\\/$1')
 }
 
-/** Forwards runtime errors and console output to the parent page. */
-const PREVIEW_BRIDGE = `
-const send = (level, args) => parent.postMessage({ source: 'dev-preview', level, text: args.map(String).join(' ') }, '*')
-for (const level of ['log', 'warn', 'error']) {
+/**
+ * Forwards runtime errors and console output to the parent page. Escape is
+ * forwarded too, so the page can leave full screen while focus is in the preview.
+ */
+export const PREVIEW_BRIDGE = `
+const fmt = (v) => {
+  if (typeof v === 'string') return v
+  if (v instanceof Error) return v.name + ': ' + v.message
+  if (v && typeof v === 'object') {
+    try { return JSON.stringify(v) ?? String(v) } catch { return String(v) }
+  }
+  return String(v)
+}
+const send = (level, args) => parent.postMessage({ source: 'dev-preview', level, text: args.map(fmt).join(' ') }, '*')
+for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
   const original = console[level]
-  console[level] = (...args) => { send(level, args); original.apply(console, args) }
+  console[level] = (...args) => { send(level === 'error' || level === 'warn' ? level : 'log', args); original.apply(console, args) }
 }
 addEventListener('error', (e) => send('error', [e.message]))
-addEventListener('unhandledrejection', (e) => send('error', [e.reason]))
+addEventListener('unhandledrejection', (e) => send('error', ['Unhandled promise rejection:', e.reason]))
+addEventListener('keydown', (e) => { if (e.key === 'Escape') send('key', ['Escape']) })
 `
+
+function escapeAttribute(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+}
+
+/**
+ * Page for "Open in new tab". The tab is on the app's own origin, so the
+ * preview must stay inside a sandboxed frame there too: run directly, project
+ * code could read the saved API key and chats.
+ */
+export function previewTabDocument(html: string): string {
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Preview · Solid Free Chat</title><style>html,body{margin:0;height:100%}iframe{display:block;width:100%;height:100%;border:0;background:#fff}</style></head><body><iframe title="Preview" sandbox="allow-scripts allow-forms allow-modals" srcdoc="${escapeAttribute(html)}"></iframe></body></html>`
+}
+
+/** "main.js line 3: Unexpected token" rather than esbuild's "ws:main.js:3:10". */
+export function formatBuildError(err: {
+  text: string
+  location?: { file: string; line: number } | null
+}): string {
+  return err.location
+    ? `${err.location.file.replace(/^ws:/, '')} line ${err.location.line}: ${err.text}`
+    : err.text
+}
 
 export type BuildResult =
   | { ok: true; html: string; warnings: string[] }
@@ -178,10 +217,8 @@ export async function buildWorkspace(files: Files): Promise<BuildResult> {
       warnings: result.warnings.map((w) => w.text),
     }
   } catch (e) {
-    const errors = (e as Partial<EsbuildApi.BuildFailure>).errors?.map((err) =>
-      err.location
-        ? `${err.location.file}:${err.location.line}:${err.location.column}: ${err.text}`
-        : err.text,
+    const errors = (e as Partial<EsbuildApi.BuildFailure>).errors?.map(
+      formatBuildError,
     )
     return {
       ok: false,

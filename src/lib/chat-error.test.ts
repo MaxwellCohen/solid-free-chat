@@ -168,3 +168,17 @@ it('treats a 403 for a gated model as unavailable, not auth', () => {
   )
   expect(classifyChatError(err).kind).toBe('model-unavailable')
 })
+
+it('explains a request over the free input-token allowance', () => {
+  const info = classifyChatError(
+    new Error(
+      'Rate limited (429). Input tokens per minute limit exceeded on the free tier.',
+    ),
+  )
+  expect(info).toMatchObject({
+    kind: 'rate-limit',
+    title: 'Too much text for this model',
+  })
+  expect(info.detail).toMatch(/waiting will not help/)
+  expect(info.retryAfterSeconds).toBeUndefined()
+})
