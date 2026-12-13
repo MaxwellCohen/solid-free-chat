@@ -64,6 +64,7 @@ type ChatThreadMessageListProps = {
   modelKey?: () => string
   onDeleteMessage: (message: UIMessage) => void
   onBranchMessage: (message: UIMessage) => void
+  onOpenStudio: (text: string) => void
   onToggleBookmark: (message: UIMessage) => void
   onSwitchVariant: (message: UIMessage, index: number) => void
   failedUserMessage: () => UIMessage | null
@@ -77,7 +78,7 @@ type ChatThreadMessageListProps = {
   onOpenPersonas?: () => void
   needsSignIn?: boolean
   providerName: string
-  onPickStarter: (prompt: string) => void
+  onPickStarter: (prompt: string, example?: string) => void
   focusedMessageId?: () => string | null
 }
 
@@ -223,36 +224,43 @@ export function ChatThreadMessageList(props: ChatThreadMessageListProps) {
                   aria-label="Get started"
                 >
                   <h2 class="text-foreground text-base font-semibold tracking-tight">
-                    Welcome — get chatting in 3 steps
+                    Connect {props.providerName} to start chatting
                   </h2>
-                  <ol class="text-foreground mt-3 flex list-decimal flex-col gap-1.5 pl-5 text-sm">
-                    <li>Sign in with OpenRouter (it is free).</li>
-                    <li>Pick a free model from the model menu.</li>
-                    <li>Say hi!</li>
-                  </ol>
+                  <p class="text-muted-foreground mt-2 text-sm">
+                    {props.providerName === 'OpenRouter'
+                      ? 'Sign in to try a free model, or add an API key for another provider.'
+                      : 'Add your API key to use the selected model.'}
+                  </p>
                   <button
                     type="button"
                     class="bg-primary text-primary-foreground mt-3 rounded-lg px-3 py-1.5 text-sm font-medium"
                     onClick={() => props.onReconnectOpenRouter?.()}
                   >
-                    Sign in with OpenRouter
+                    {props.providerName === 'OpenRouter'
+                      ? 'Sign in with OpenRouter'
+                      : `Connect ${props.providerName}`}
                   </button>
                   <p class="text-muted-foreground mt-3 text-xs">
-                    Every model used here is free, and nothing leaves your
-                    browser except requests to OpenRouter.
+                    Your draft stays here until you send it. Messages and
+                    attachments go to the provider you choose.
                   </p>
                 </section>
               </Show>
-              <h2 class="text-foreground text-lg font-semibold tracking-tight">
+              <h2 class="text-foreground text-2xl font-semibold tracking-tight sm:text-3xl">
                 How can I help today?
               </h2>
+              <p class="text-muted-foreground text-sm">
+                Pick a starting point for your draft, or try an example.
+              </p>
               <div class="grid w-full gap-2 sm:grid-cols-2">
                 <For each={STARTER_PROMPTS}>
                   {(starter) => (
                     <button
                       type="button"
-                      class="border-border hover:bg-muted rounded-xl border p-3 text-left"
-                      onClick={() => props.onPickStarter(starter.prompt)}
+                      class="border-border bg-card hover:border-primary/50 hover:bg-muted rounded-xl border p-4 text-left transition-colors"
+                      onClick={() =>
+                        props.onPickStarter(starter.prompt, starter.example)
+                      }
                     >
                       <span class="text-foreground block text-sm font-medium">
                         {starter.title}
@@ -437,6 +445,7 @@ function VirtualChatMessage(props: {
                 onContinue={props.listProps.onContinueMessage}
                 onDelete={props.listProps.onDeleteMessage}
                 onBranch={props.listProps.onBranchMessage}
+                onOpenStudio={props.listProps.onOpenStudio}
                 onToggleBookmark={props.listProps.onToggleBookmark}
                 onSwitchVariant={props.listProps.onSwitchVariant}
               />
@@ -573,6 +582,7 @@ function MessageActions(props: {
   onContinue: (message: UIMessage) => void
   onDelete: (message: UIMessage) => void
   onBranch: (message: UIMessage) => void
+  onOpenStudio: (text: string) => void
   onToggleBookmark: (message: UIMessage) => void
   onSwitchVariant: (message: UIMessage, index: number) => void
 }) {
@@ -607,6 +617,18 @@ function MessageActions(props: {
             </Show>
             {copied() ? 'Copied' : 'Copy'}
           </button>
+          <Show when={props.message.role === 'assistant'}>
+            <button
+              type="button"
+              class={ACTION_BUTTON_CLASS}
+              disabled={props.isLoading()}
+              onClick={() => props.onOpenStudio(text())}
+              title="Edit a copy, preview Markdown, or download"
+            >
+              <Pencil class="size-3" aria-hidden="true" />
+              Open in Studio
+            </button>
+          </Show>
         </Show>
         <Show
           when={

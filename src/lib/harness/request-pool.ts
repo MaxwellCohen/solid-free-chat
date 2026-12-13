@@ -426,7 +426,8 @@ export function createRequestPool(
         void reader.cancel(stalled).catch(() => {})
       }, cfg.idleTimeoutMs)
     }
-    req.signal?.addEventListener('abort', onAbort, { once: true })
+    if (req.signal?.aborted) onAbort()
+    else req.signal?.addEventListener('abort', onAbort, { once: true })
     arm()
     const stream = new ReadableStream<Uint8Array>({
       async pull(controller) {
@@ -518,7 +519,11 @@ export function createRequestPool(
         // A provider can answer 200 and then say "overloaded" as the first
         // event of the stream. Treat that like the HTTP refusal it is.
         try {
-          const peeked = await peekStreamRefusal(res, cfg.connectTimeoutMs)
+          const peeked = await peekStreamRefusal(
+            res,
+            cfg.connectTimeoutMs,
+            req.signal,
+          )
           if (!peeked.refusal) return guardBody(peeked.res, req)
           res = new Response(peeked.refusal.text, {
             status: peeked.refusal.status,
@@ -602,6 +607,7 @@ const PEEK_MAX_BYTES = 8_192
 export async function peekStreamRefusal(
   res: Response,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<{ res: Response; refusal?: { status: number; text: string } }> {
   const type = res.headers.get('content-type') ?? ''
   if (!res.body || !type.includes('text/event-stream')) return { res }
@@ -625,10 +631,19 @@ export async function peekStreamRefusal(
       .trim()
   }
   let data: string | undefined
+  let pending: ReturnType<typeof reader.read> | undefined
+  const onAbort = () => {
+    void reader.cancel(abortError(signal)).catch(() => {})
+  }
+  if (signal?.aborted) onAbort()
+  else signal?.addEventListener('abort', onAbort, { once: true })
   try {
     while (data === undefined && !ended && bytes < PEEK_MAX_BYTES) {
-      const next = await Promise.race([reader.read(), timeout])
+      pending = reader.read()
+      const next = await Promise.race([pending, timeout])
+      if (signal?.aborted) throw abortError(signal)
       if (next === 'timeout') break
+      pending = undefined
       if (next.done) {
         ended = true
         break
@@ -640,6 +655,7 @@ export async function peekStreamRefusal(
     }
   } finally {
     clearTimeout(timer)
+    signal?.removeEventListener('abort', onAbort)
   }
 
   if (data && data !== '[DONE]') {
@@ -673,7 +689,8 @@ export async function peekStreamRefusal(
     async pull(controller) {
       if (i < chunks.length) return controller.enqueue(chunks[i++])
       if (ended) return controller.close()
-      const { done, value } = await reader.read()
+      const { done, value } = await (pending ?? reader.read())
+      pending = undefined
       if (done) controller.close()
       else controller.enqueue(value)
     },

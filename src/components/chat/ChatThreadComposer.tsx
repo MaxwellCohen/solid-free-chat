@@ -29,6 +29,7 @@ type ChatThreadComposerProps = {
   draft: () => string
   onDraftInput: (value: string) => void
   onSubmit: (e: Event) => void
+  needsSignIn: () => boolean
   canSend: () => boolean
   onStop: () => void
   dictationSupported?: boolean
@@ -368,7 +369,7 @@ function ComposerInputRow(props: { props: ChatThreadComposerProps }) {
       </Show>
       <textarea
         data-chat-composer
-        class="border-input bg-background ring-offset-background placeholder:text-muted-foreground focus-visible:ring-ring max-h-40 min-h-11 flex-1 resize-y rounded-xl border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:opacity-50"
+        class="border-input bg-background ring-offset-background placeholder:text-muted-foreground focus-visible:ring-ring field-sizing-content max-h-40 min-h-11 min-w-0 flex-1 resize-y rounded-xl border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:opacity-50"
         placeholder="Message…"
         rows={2}
         value={props.props.draft()}
@@ -447,7 +448,11 @@ function ComposerInputRow(props: { props: ChatThreadComposerProps }) {
               : undefined
           }
         >
-          {props.props.isLoading() ? 'Queue' : 'Send'}
+          {props.props.needsSignIn()
+            ? 'Connect'
+            : props.props.isLoading()
+              ? 'Queue'
+              : 'Send'}
         </button>
         <Show when={props.props.dictationSupported}>
           <button

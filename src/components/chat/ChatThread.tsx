@@ -92,6 +92,7 @@ import { stepMessageIndex, threadKeyAction } from '../../lib/message-nav'
 import { requestScrollToMessage } from '../../lib/scroll-to-message'
 import { ChatQuoteButton } from './ChatQuoteButton'
 import { appendQuoteToDraft, selectionToBlockquote } from '../../lib/quote'
+import { ReplyStudio } from './ReplyStudio'
 import { ChatThreadMessageList } from './ChatThreadMessageList'
 import type { PendingFile, PendingImage } from './chat-thread-utils'
 import {
@@ -282,7 +283,9 @@ function ChatThreadSession(props: {
   const supportsDocument = createMemo(() =>
     modelSupportsDocumentInput(props.inputModalities),
   )
+  const [readingFiles, setReadingFiles] = createSignal(0)
   const attachmentSummary = createMemo(() => {
+    if (readingFiles()) return 'Preparing attachments…'
     const imageCount = pendingImages().length
     const fileCount = pendingFiles().length
 
@@ -607,15 +610,23 @@ function ChatThreadSession(props: {
     }
   }
 
+  let stopped = false
+  function stopReply() {
+    stopped = true
+    chat.stop()
+    scheduleCommitCurrentMessages()
+  }
+
   let nudgedFor: string | undefined
   createEffect(
     () => chat.isLoading(),
     (loading, prevLoading) => {
       if (loading) {
+        stopped = false
         cancelFollowUps()
         return
       }
-      if (prevLoading !== true || chat.error()) return
+      if (prevLoading !== true || stopped || chat.error()) return
       const msgs = chat.messages()
       const lastId = msgs[msgs.length - 1]?.id
       // The loading effect can fire twice for one finished run before the
@@ -735,12 +746,19 @@ function ChatThreadSession(props: {
     return null
   })
 
+  function ensureConnected() {
+    if (props.openRouterApiKey.trim()) return true
+    props.onReconnectOpenRouter?.()
+    return false
+  }
+
   async function resendUserMessage(
     message: UIMessage,
     editedParts?: ContentPart[],
     prevVariants?: ReturnType<typeof snapshotVariants>,
   ) {
-    if (message.role !== 'user' || chat.isLoading()) return
+    if (message.role !== 'user' || chat.isLoading() || !ensureConnected())
+      return
     const parts = editedParts ?? userMessageToResendParts(message)
     if (!parts || parts.length === 0) return
     const truncated = messagesBefore(chat.messages(), message.id)
@@ -795,6 +813,7 @@ function ChatThreadSession(props: {
   )
   onSettled(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (studio()) return
       const target = event.target
       const typing =
         isEditableTarget(target) ||
@@ -854,6 +873,7 @@ function ChatThreadSession(props: {
     const target = message as ChatUIMessage
     const idx = msgs.findIndex((m) => m.id === target.id)
     if (idx === -1 || !endsThread(msgs, idx) || !target.truncated) return
+    if (!ensureConnected()) return
     // A failed Continue leaves its hidden prompt behind; replace it instead of
     // stacking another. `truncated` stays until a later reply takes over.
     if (idx < msgs.length - 1) chat.setMessages(msgs.slice(0, idx + 1))
@@ -903,11 +923,7 @@ function ChatThreadSession(props: {
   }
 
   onSettled(() => {
-    const stop = () => {
-      chat.stop()
-      scheduleCommitCurrentMessages()
-    }
-    props.onRegisterStop?.(stop)
+    props.onRegisterStop?.(stopReply)
     return () => {
       props.onRegisterStop?.(null)
       stopDictation()
@@ -941,14 +957,14 @@ function ChatThreadSession(props: {
     const input = e.currentTarget
     const files = Array.from(input.files ?? [])
     input.value = ''
-    return attachImages(files)
+    return attachDroppedFiles(files)
   }
 
   function onFileInput(e: Event & { currentTarget: HTMLInputElement }) {
     const input = e.currentTarget
     const files = Array.from(input.files ?? [])
     input.value = ''
-    return attachPdfs(files)
+    return attachDroppedFiles(files)
   }
 
   /** Drag-drop / paste entry: routes files through the same paths as the pickers. */
@@ -961,14 +977,19 @@ function ChatThreadSession(props: {
       setAttachError(error)
       if (!images.length && !pdfs.length) return
     }
-    if (images.length) await attachImages(images)
-    if (pdfs.length) await attachPdfs(pdfs)
-    if (error) setAttachError(error)
+    setReadingFiles((n) => n + 1)
+    try {
+      setAttachError(null)
+      if (images.length) await attachImages(images)
+      if (pdfs.length) await attachPdfs(pdfs)
+      if (error) setAttachError(error)
+    } finally {
+      setReadingFiles((n) => n - 1)
+    }
   }
 
   async function attachImages(files: File[]) {
     if (!files.length) return
-    setAttachError(null)
     let sawUnsupportedFile = false
     const next: PendingImage[] = []
     try {
@@ -1013,6 +1034,7 @@ function ChatThreadSession(props: {
         )
       }
     } catch (err) {
+      for (const img of next) URL.revokeObjectURL(img.previewUrl)
       setAttachError(
         err instanceof Error ? err.message : 'Could not read image file.',
       )
@@ -1021,7 +1043,6 @@ function ChatThreadSession(props: {
 
   async function attachPdfs(files: File[]) {
     if (!files.length) return
-    setAttachError(null)
     const next: PendingFile[] = []
     try {
       for (const file of files) {
@@ -1053,7 +1074,7 @@ function ChatThreadSession(props: {
   }
 
   function canSend() {
-    if (queued()) return false
+    if (queued() || readingFiles()) return false
     const t = draft().trim()
     if (t) return true
     if (pendingImages().length > 0) return true
@@ -1122,6 +1143,7 @@ function ChatThreadSession(props: {
   function flushQueued(): boolean {
     const q = queued()
     if (!q) return false
+    if (!ensureConnected()) return false
     const parts = partsFrom(q.text, q.images, q.files)
     setQueued(null)
     if (parts.length === 0) return false
@@ -1171,11 +1193,28 @@ function ChatThreadSession(props: {
     return false
   }
 
+  const [studio, setStudio] = createSignal('')
+  function appendToDraft(text: string) {
+    setDraft((d) => (d.trim() ? `${d}\n\n${text}` : text))
+    focusDraft()
+  }
+
+  function focusDraft(start?: number) {
+    const el = document.querySelector<HTMLTextAreaElement>(
+      '[data-chat-composer]',
+    )
+    el?.focus()
+    queueMicrotask(() => {
+      if (el) el.setSelectionRange(start ?? el.value.length, el.value.length)
+    })
+  }
+
   async function onSubmit(e: Event) {
     e.preventDefault()
     if (!canSend()) return
     const slash = parseSlash(draft())
     if (slash && runSlash(slash.command, slash.arg)) return
+    if (!ensureConnected()) return
     if (chat.isLoading()) {
       enqueueCurrent()
       return
@@ -1207,7 +1246,8 @@ function ChatThreadSession(props: {
   onSettled(() => {
     const def = CHAT_SHORTCUTS.find((d) => d.id === 'findInChat')
     const onKey = (e: KeyboardEvent) => {
-      if (!def || e.isComposing || !matchesShortcut(e, def.keys)) return
+      if (studio() || !def || e.isComposing || !matchesShortcut(e, def.keys))
+        return
       const a = document.activeElement
       // Leave native find alone while text is selected inside the composer.
       if (
@@ -1297,6 +1337,15 @@ function ChatThreadSession(props: {
           Model returned no answer after using tools — asked again.
         </p>
       </Show>
+      <Show when={studio()} keyed>
+        {(original) => (
+          <ReplyStudio
+            original={original}
+            onClose={() => setStudio('')}
+            onInsert={appendToDraft}
+          />
+        )}
+      </Show>
       <ChatThreadMessageList
         messages={() => chat.messages() as ChatUIMessage[]}
         isLoading={() => chat.isLoading()}
@@ -1307,6 +1356,7 @@ function ChatThreadSession(props: {
         onContinueMessage={continueTruncatedMessage}
         onDeleteMessage={deleteMessage}
         onBranchMessage={branchFromMessage}
+        onOpenStudio={setStudio}
         onToggleBookmark={toggleBookmark}
         onSwitchVariant={switchVariant}
         failedUserMessage={failedUserMessage}
@@ -1325,19 +1375,18 @@ function ChatThreadSession(props: {
         needsSignIn={!props.openRouterApiKey.trim()}
         providerName={getProvider(props.providerId).name}
         modelKey={() => `${props.providerId}\n${selectedModel()}`}
-        onPickStarter={(prompt) => setDraft(prompt)}
+        onPickStarter={(prompt, example) => {
+          const prefix = prompt + '\n\n'
+          const existing = draft().trim() ? draft() : ''
+          setDraft(prefix + (existing || example || ''))
+          focusDraft(existing ? undefined : prefix.length)
+        }}
         focusedMessageId={focusedMessageId}
       />
       <ChatQuoteButton
         onQuote={(text) => {
           setDraft((d) => appendQuoteToDraft(d, selectionToBlockquote(text)))
-          const el = document.querySelector<HTMLTextAreaElement>(
-            '[data-chat-composer]',
-          )
-          el?.focus()
-          queueMicrotask(() => {
-            if (el) el.setSelectionRange(el.value.length, el.value.length)
-          })
+          focusDraft()
         }}
       />
       <Show when={chat.isLoading() && waitNote()}>
@@ -1360,11 +1409,8 @@ function ChatThreadSession(props: {
                 type="button"
                 class="border-border text-muted-foreground hover:bg-muted hover:text-foreground rounded-full border px-3 py-1 text-left text-xs"
                 onClick={() => {
-                  setDraft(q)
+                  appendToDraft(q)
                   setFollowUps([])
-                  document
-                    .querySelector<HTMLTextAreaElement>('[data-chat-composer]')
-                    ?.focus()
                 }}
               >
                 {q}
@@ -1402,6 +1448,7 @@ function ChatThreadSession(props: {
         onSubmit={onSubmit}
         onPickSlash={(command) => runSlash(command, '')}
         snippets={props.snippets}
+        needsSignIn={() => !props.openRouterApiKey.trim()}
         canSend={canSend}
         queuedPreview={() => {
           const q = queued()
@@ -1424,10 +1471,7 @@ function ChatThreadSession(props: {
           if (dictation.active()) dictation.stop()
           else dictation.start(draft())
         }}
-        onStop={() => {
-          chat.stop()
-          scheduleCommitCurrentMessages()
-        }}
+        onStop={stopReply}
       />
     </div>
   )

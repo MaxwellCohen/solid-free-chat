@@ -234,6 +234,10 @@ export default function ChatApp() {
   /** Provider of the selected model (models from all keyed providers are listed). */
   const [selectedProviderId, setSelectedProviderId] = createSignal('openrouter')
   const [keysVersion, setKeysVersion] = createSignal(0)
+  const selectedApiKey = createMemo(() => {
+    keysVersion()
+    return isServer ? '' : loadStoredApiKey(selectedProviderId()).key
+  })
   const [providerIdDraft, setProviderIdDraft] = createSignal('openrouter')
   const [rememberApiKey, setRememberApiKey] = createSignal(false)
   const [rememberApiKeyDraft, setRememberApiKeyDraft] = createSignal(false)
@@ -859,7 +863,7 @@ export default function ChatApp() {
   }
 
   function handleChatShortcut(event: KeyboardEvent) {
-    if (event.isComposing) return
+    if (event.isComposing || document.querySelector('dialog[open]')) return
     const match = findMatchingShortcut(event)
     if (!match) return
 
@@ -1535,14 +1539,15 @@ export default function ChatApp() {
                     supportsTools={modelSupportsTools(selectedModelMeta())}
                     modelPricing={selectedModelMeta()?.pricing}
                     contextLength={selectedModelMeta()?.contextLength}
-                    openRouterApiKey={
-                      loadStoredApiKey(selectedProviderId()).key
-                    }
+                    openRouterApiKey={selectedApiKey()}
                     providerId={selectedProviderId()}
                     onLoadingChange={setCurrentConversationLoading}
                     onSlashAction={handleSlashAction}
                     snippets={snippets}
-                    onReconnectOpenRouter={openOpenRouterApiKeyModal}
+                    onReconnectOpenRouter={() => {
+                      selectProviderDraft(selectedProviderId())
+                      setOpenRouterApiKeyModalOpen(true)
+                    }}
                     onModelUnavailable={(pid, mid) => {
                       markModelUnavailable(pid, mid)
                       setModelList((l) =>
