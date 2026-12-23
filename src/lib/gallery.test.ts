@@ -355,6 +355,66 @@ describe('gallery errors', () => {
     expect(res.items.filter((i) => i.status === 'done')).toHaveLength(1)
   })
 
+  it('Finish draws the pictures already started and starts no more', async () => {
+    const statuses: string[] = []
+    const finish = new AbortController()
+    let started = 0
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    const runner: GalleryRunner = async function* () {
+      const n = ++started
+      await gate
+      yield `<svg viewBox="0 0 1 1"><title>P${n}</title></svg>`
+    }
+    const running = runGallery({
+      prompt: 'theme',
+      items: [],
+      runner,
+      signal: new AbortController().signal,
+      finish: finish.signal,
+      concurrency: 3,
+      pauseMs: 0,
+      sleep: async () => {},
+      onStatus: (st) => statuses.push(st),
+      onUpdate: () => {},
+    })
+    await new Promise((r) => setTimeout(r, 5))
+    expect(started).toBe(3)
+    finish.abort()
+    await new Promise((r) => setTimeout(r, 5))
+    expect(statuses.at(-1)).toBe('Finishing the 3 pictures already started…')
+    release()
+    const res = await running
+    expect(res.error).toBeUndefined()
+    expect(started).toBe(3)
+    expect(res.items.map((i) => i.status)).toEqual(['done', 'done', 'done'])
+  })
+
+  it('Finish during a retry wait ends the run without starting more', async () => {
+    const finish = new AbortController()
+    let started = 0
+    const runner: GalleryRunner = async function* () {
+      if (++started > 0)
+        throw Object.assign(new Error('Upstream error'), { status: 500 })
+      yield ''
+    }
+    const res = await runGallery({
+      prompt: 'theme',
+      items: [],
+      runner,
+      signal: new AbortController().signal,
+      finish: finish.signal,
+      concurrency: 1,
+      pauseMs: 0,
+      // The first retry wait is where Finish is pressed.
+      sleep: async () => finish.abort(),
+      onUpdate: () => {},
+    })
+    expect(started).toBe(1)
+    expect(res.error).toBeUndefined()
+    expect(res.items).toEqual([])
+  })
+
   it('counts a wave of parallel 429s as one failure and backs off', async () => {
     const { res, sleeps, calls } = await run(failing('Rate limit', 429))
     expect(res.error).toMatch(/rate limited right now/)

@@ -591,3 +591,62 @@ test('a run that gives up on a limited model offers the Free Models Router', asy
   await page.getByRole('button', { name: 'Stop' }).click()
   await expect(startBtn(page)).toBeEnabled()
 })
+
+test('Finish drawing completes the pictures already started and starts no new ones', async ({
+  page,
+}) => {
+  await seedKey(page)
+  await mock(page, 'ok', 0)
+  // Hold every picture mid-draw until the test lets it finish.
+  const held: Route[] = []
+  await page.route('https://openrouter.ai/api/v1/chat/completions', (route) => {
+    if (route.request().method() === 'OPTIONS')
+      return route.fulfill({ status: 204, headers: CORS })
+    held.push(route)
+  })
+  await openGallery(page)
+  await prompt(page).fill('lighthouses in a storm')
+  await startBtn(page).click()
+  const drawing = page.locator(
+    '[data-testid="gallery-item"][data-status="drawing"]',
+  )
+  await expect(drawing).toHaveCount(4)
+  await expect.poll(() => held.length).toBe(4)
+
+  await page.getByRole('button', { name: 'Finish drawing' }).click()
+  await expect(page.getByTestId('gallery-status')).toContainText(
+    'Finishing the 4 pictures already started…',
+  )
+  await expect(page.getByRole('button', { name: 'Finishing…' })).toBeDisabled()
+  // Stop is still there to drop them instead.
+  await expect(
+    page.getByRole('button', { name: 'Stop', exact: true }),
+  ).toBeEnabled()
+  await expect(drawing).toHaveCount(4)
+  if (process.env.EVIDENCE_DIR)
+    await page.screenshot({
+      path: `${process.env.EVIDENCE_DIR}/gallery-33-finishing-started-pictures.png`,
+    })
+
+  for (const [i, route] of held.entries())
+    await route.fulfill({
+      status: 200,
+      headers: { ...CORS, 'content-type': 'text/event-stream' },
+      body: sse(svg(i + 1)),
+    })
+  await expect(done(page)).toHaveCount(4)
+  await expect(page.getByTestId('gallery-status')).toHaveText(
+    'Finished. 4 pictures',
+  )
+  await expect(drawing).toHaveCount(0)
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  // Nothing new was started after Finish.
+  expect(held.length).toBe(4)
+  await expect(
+    page.getByRole('button', { name: 'Continue', exact: true }),
+  ).toBeEnabled()
+  if (process.env.EVIDENCE_DIR)
+    await page.screenshot({
+      path: `${process.env.EVIDENCE_DIR}/gallery-33-finished.png`,
+    })
+})

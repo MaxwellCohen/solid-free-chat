@@ -155,6 +155,9 @@ function Gallery() {
   const [ready, setReady] = createSignal(false)
   const undo = createUndo()
   let abort: AbortController | undefined
+  // Finish: start no new pictures, draw the ones already started to the end.
+  let finishCtl: AbortController | undefined
+  const [finishing, setFinishing] = createSignal(false)
   let dialog: HTMLDialogElement | undefined
   let promptBox: HTMLTextAreaElement | undefined
   let persistTimer: ReturnType<typeof setTimeout> | undefined
@@ -328,7 +331,10 @@ function Gallery() {
     return doneCount() > 0 && (!cur?.prompt || cur.prompt === prompt().trim())
   }
   const hint = () => {
-    if (running()) return 'Drawing until you press Stop.'
+    if (finishing())
+      return 'Finishing the pictures already started. Stop drops them.'
+    if (running())
+      return 'Drawing until you press Stop. Finish drawing completes the pictures already started and starts no new ones.'
     if (!hasKey()) return ''
     if (!prompt().trim()) return 'Type a theme to start.'
     if (!decoded()) return 'Choose a model to start.'
@@ -344,6 +350,9 @@ function Gallery() {
     abort?.abort()
     const ac = new AbortController()
     abort = ac
+    const fin = new AbortController()
+    finishCtl = fin
+    setFinishing(false)
     undo.dismiss()
     const theme = prompt().trim()
     const cur = currentSession()
@@ -370,6 +379,7 @@ function Gallery() {
         items: baseItems,
         runner: makeRunner(d.providerId, d.modelId),
         signal: ac.signal,
+        finish: fin.signal,
         onUpdate: update,
         onStatus: setStatus,
       })
@@ -377,12 +387,14 @@ function Gallery() {
         setError(res.error)
         setRouterOffer(routerFallbackFor(res.cause, d) !== null)
       } else if (ac.signal.aborted) setNotice('Stopped.')
+      else if (fin.signal.aborted) setNotice('Finished.')
     } catch (e) {
       // Never end a run in silence: no pictures and no reason is the worst case.
       update(items().filter((i) => i.status === 'done'))
       setError(galleryErrorText(e))
     } finally {
       setRunning(false)
+      setFinishing(false)
       setStatus('')
       // Write now: a reload right after Stop must not lose the last pictures.
       if (unsaved) save(unsaved)
@@ -478,9 +490,22 @@ function Gallery() {
               type="button"
               class="bg-primary text-primary-foreground min-h-10 rounded-lg px-5 text-sm font-medium"
               ref={(el) => queueMicrotask(() => el.focus())}
+              aria-describedby="gallery-hint"
               onClick={() => abort?.abort()}
             >
               Stop
+            </button>
+            <button
+              type="button"
+              class={ctlBtn}
+              aria-describedby="gallery-hint"
+              disabled={finishing()}
+              onClick={() => {
+                setFinishing(true)
+                finishCtl?.abort()
+              }}
+            >
+              {finishing() ? 'Finishing…' : 'Finish drawing'}
             </button>
           </Show>
           <button

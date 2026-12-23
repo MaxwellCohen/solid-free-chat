@@ -555,12 +555,16 @@ export async function saveGallery(items: GalleryItem[]): Promise<void> {
  * Keeps asking the runner for SVGs (several in parallel, each a fresh thread)
  * until aborted or too many consecutive failures. `onUpdate(items)` fires on
  * every change (oldest first).
+ *
+ * `signal` drops everything at once. `finish` (optional) only stops new
+ * pictures from starting: the ones already started are drawn to the end.
  */
 export async function runGallery(opts: {
   prompt: string
   items: GalleryItem[]
   runner: GalleryRunner
   signal: AbortSignal
+  finish?: AbortSignal
   onUpdate: (items: GalleryItem[]) => void
   onStatus?: (status: string) => void
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>
@@ -584,6 +588,18 @@ export async function runGallery(opts: {
   // The failure behind stopError, so the page can offer a way past it.
   let stopCause: unknown
   const inFlight = new Map<string, Promise<void>>()
+  // Fires on Stop or on Finish: either way, start nothing new and cut any
+  // wait before the next start short.
+  const noMore = new AbortController()
+  const endStarts = () => noMore.abort()
+  if (signal.aborted || opts.finish?.aborted) noMore.abort()
+  signal.addEventListener('abort', endStarts, { once: true })
+  opts.finish?.addEventListener('abort', endStarts, { once: true })
+  const finishing = () => !signal.aborted && !!opts.finish?.aborted
+  const finishingLabel = () =>
+    inFlight.size === 0
+      ? 'Finishing…'
+      : `Finishing ${inFlight.size === 1 ? 'the picture' : `the ${inFlight.size} pictures`} already started…`
 
   const emit = (next: GalleryItem[]) => {
     items =
@@ -653,7 +669,7 @@ export async function runGallery(opts: {
         if (signal.aborted || (notes.get(id) ?? '') === note) return
         if (note) notes.set(id, note)
         else notes.delete(id)
-        if (!stopError) opts.onStatus?.(drawingLabel())
+        if (!stopError && !finishing()) opts.onStatus?.(drawingLabel())
       }
       for await (const delta of opts.runner(req, local.signal, onNote)) {
         if (signal.aborted) break
@@ -725,21 +741,22 @@ export async function runGallery(opts: {
       }
       return
     }
-    if (stopError) return
+    // The wait below only holds back the next start; Finish needs none.
+    if (stopError || noMore.signal.aborted) return
     if (rateLimited) {
       const s = Math.min(60, 15 * 2 ** (failures - 1))
       opts.onStatus?.(`Rate limited, retrying in ${s}s…`)
-      await sleep(s * 1000, signal)
+      await sleep(s * 1000, noMore.signal)
     } else {
       opts.onStatus?.('Retrying…')
-      await sleep(2000, signal)
+      await sleep(2000, noMore.signal)
     }
   }
 
   while (!signal.aborted && !stopError) {
     while (
       inFlight.size < concurrency &&
-      !signal.aborted &&
+      !noMore.signal.aborted &&
       !stopError &&
       failures < GALLERY_MAX_FAILURES
     ) {
@@ -761,12 +778,23 @@ export async function runGallery(opts: {
         inFlight.delete(id)
       })
       inFlight.set(id, job)
-      await sleep(opts.pauseMs ?? 0, signal)
+      await sleep(opts.pauseMs ?? 0, noMore.signal)
     }
     if (inFlight.size === 0) break
-    await Promise.race(inFlight.values())
-    if (!stopError) opts.onStatus?.(drawingLabel())
+    if (finishing() && !stopError) opts.onStatus?.(finishingLabel())
+    // Wake on Finish too, to say so at once rather than at the next picture.
+    await Promise.race([
+      ...inFlight.values(),
+      new Promise<void>((r) => {
+        if (noMore.signal.aborted) return
+        noMore.signal.addEventListener('abort', () => r(), { once: true })
+      }),
+    ])
+    if (stopError) continue
+    opts.onStatus?.(finishing() ? finishingLabel() : drawingLabel())
   }
+  signal.removeEventListener('abort', endStarts)
+  opts.finish?.removeEventListener('abort', endStarts)
 
   if (signal.aborted) {
     emit(items.filter((i) => i.status === 'done'))
